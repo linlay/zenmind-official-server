@@ -103,6 +103,9 @@ type Store interface {
 	RevokeSession(ctx context.Context, tokenHash string) error
 	SaveDesktopSsoTicket(ctx context.Context, userID int64, ticketHash string, expiresAt time.Time, ip, userAgent string) error
 	ConsumeDesktopSsoTicket(ctx context.Context, ticketHash string, now time.Time) (User, error)
+	SaveGatewayCode(ctx context.Context, codeHash, sessionHash, clientID, redirectURI, challenge string, now time.Time) error
+	ConsumeGatewayCode(ctx context.Context, codeHash, clientID, redirectURI, challenge string, now time.Time) (userID int64, sessionHash string, err error)
+	GatewaySessionActive(ctx context.Context, userID int64, sessionHash string, now time.Time) (bool, error)
 	TouchLastLogin(ctx context.Context, userID int64, loggedInAt time.Time) error
 	RecordLogin(ctx context.Context, entry LoginLog) error
 }
@@ -216,6 +219,18 @@ func (s *MySQLStore) EnsureSchema(ctx context.Context) error {
 			KEY IDX_AUTH_DESKTOP_SSO_TICKET_EXPIRES (EXPIRES_AT_),
 			KEY IDX_AUTH_DESKTOP_SSO_TICKET_USER (USER_ID_),
 			CONSTRAINT FK_AUTH_DESKTOP_SSO_TICKET_USER FOREIGN KEY (USER_ID_) REFERENCES auth_user (ID_) ON DELETE CASCADE
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE IF NOT EXISTS auth_gateway_code (
+			CODE_HASH_ CHAR(64) NOT NULL,
+			SESSION_HASH_ CHAR(64) NOT NULL,
+			CLIENT_ID_ VARBINARY(255) NOT NULL,
+			REDIRECT_URI_ VARBINARY(2048) NOT NULL,
+			CHALLENGE_ VARBINARY(43) NOT NULL,
+			EXPIRES_AT_ DATETIME(3) NOT NULL,
+			CONSUMED_AT_ DATETIME(3) NULL,
+			PRIMARY KEY (CODE_HASH_),
+			KEY IDX_AUTH_GATEWAY_CODE_EXPIRES (EXPIRES_AT_),
+			CONSTRAINT FK_AUTH_GATEWAY_CODE_SESSION FOREIGN KEY (SESSION_HASH_) REFERENCES auth_session (TOKEN_HASH_) ON DELETE CASCADE
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 		`CREATE TABLE IF NOT EXISTS auth_login_log (
 			ID_ BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -775,6 +790,62 @@ func (s *MySQLStore) ConsumeDesktopSsoTicket(ctx context.Context, ticketHash str
 		return user, ErrDisabledUser
 	}
 	return user, nil
+}
+
+func (s *MySQLStore) SaveGatewayCode(ctx context.Context, codeHash, sessionHash, clientID, redirectURI, challenge string, now time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM auth_gateway_code WHERE EXPIRES_AT_ <= ?`, now); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO auth_gateway_code (CODE_HASH_, SESSION_HASH_, CLIENT_ID_, REDIRECT_URI_, CHALLENGE_, EXPIRES_AT_)
+		 VALUES (?, ?, ?, ?, ?, ?)`, codeHash, sessionHash, clientID, redirectURI, challenge, now.Add(gatewayProofTTL))
+	return err
+}
+
+func (s *MySQLStore) ConsumeGatewayCode(ctx context.Context, codeHash, clientID, redirectURI, challenge string, now time.Time) (int64, string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, `UPDATE auth_gateway_code SET CONSUMED_AT_ = ?
+		 WHERE CODE_HASH_ = ? AND CLIENT_ID_ = ? AND REDIRECT_URI_ = ? AND CHALLENGE_ = ?
+		 AND CONSUMED_AT_ IS NULL AND EXPIRES_AT_ > ?
+		 AND EXISTS (SELECT 1 FROM auth_session sess INNER JOIN auth_user u ON u.ID_ = sess.USER_ID_
+		             WHERE sess.TOKEN_HASH_ = auth_gateway_code.SESSION_HASH_ AND sess.EXPIRES_AT_ > ? AND u.ENABLED_ = 1)`,
+		now, codeHash, clientID, redirectURI, challenge, now, now)
+	if err != nil {
+		return 0, "", err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return 0, "", err
+	}
+	if updated == 0 {
+		return 0, "", ErrNotFound
+	}
+	var userID int64
+	var sessionHash string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT sess.USER_ID_, code.SESSION_HASH_ FROM auth_gateway_code code
+		 INNER JOIN auth_session sess ON sess.TOKEN_HASH_ = code.SESSION_HASH_ WHERE code.CODE_HASH_ = ?`,
+		codeHash).Scan(&userID, &sessionHash); err != nil {
+		return 0, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, "", err
+	}
+	return userID, sessionHash, nil
+}
+
+func (s *MySQLStore) GatewaySessionActive(ctx context.Context, userID int64, sessionHash string, now time.Time) (bool, error) {
+	var active bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		 SELECT 1 FROM auth_session sess INNER JOIN auth_user u ON u.ID_ = sess.USER_ID_
+		 WHERE sess.TOKEN_HASH_ = ? AND sess.USER_ID_ = ? AND sess.EXPIRES_AT_ > ? AND u.ENABLED_ = 1)`,
+		sessionHash, userID, now).Scan(&active)
+	return active, err
 }
 
 func (s *MySQLStore) TouchLastLogin(ctx context.Context, userID int64, loggedInAt time.Time) error {

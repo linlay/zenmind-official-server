@@ -37,6 +37,7 @@ type Server struct {
 	desktopSSOProvider string
 	desktopTicketTTL   time.Duration
 	desktopJWTSigner   *identityJWTSigner
+	gatewayAuth        GatewayAuthConfig
 	marketServerURL    string
 	marketProxyToken   string
 	marketJWTAudience  string
@@ -63,6 +64,7 @@ type ServerOptions struct {
 	DesktopSSOProvider string
 	DesktopTicketTTL   time.Duration
 	DesktopJWT         DesktopJWTConfig
+	GatewayAuth        GatewayAuthConfig
 	MarketServerURL    string
 	MarketProxyToken   string
 	MarketJWTAudience  string
@@ -131,6 +133,7 @@ func NewServer(store Store, opts ServerOptions) *Server {
 		desktopSSOProvider: normalizeDesktopSSOProvider(opts.DesktopSSOProvider),
 		desktopTicketTTL:   desktopTicketTTL,
 		desktopJWTSigner:   newIdentityJWTSigner(opts.DesktopJWT),
+		gatewayAuth:        opts.GatewayAuth,
 		marketServerURL:    strings.TrimRight(strings.TrimSpace(opts.MarketServerURL), "/"),
 		marketProxyToken:   strings.TrimSpace(opts.MarketProxyToken),
 		marketJWTAudience:  marketJWTAudience,
@@ -167,6 +170,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/desktop-sso/continue", s.desktopSsoContinue)
 	mux.HandleFunc("POST /api/auth/desktop-sso/session", s.desktopSsoSession)
 	mux.HandleFunc("POST /api/auth/desktop-sso/token", s.desktopSsoToken)
+	mux.HandleFunc("POST /api/auth/gateway/id-token", s.gatewayIDToken)
+	mux.HandleFunc("GET "+gatewayAuthorizePath, s.gatewayAuthorize)
+	mux.HandleFunc("POST /api/auth/gateway/token", s.gatewayToken)
+	mux.HandleFunc("POST /api/auth/gateway/session-status", s.gatewaySessionStatus)
 	mux.HandleFunc("GET /api/auth/sso/session", s.authentikSsoSession)
 	mux.HandleFunc("GET /api/auth/csrf", s.csrf)
 	mux.HandleFunc("GET /api/auth/me", s.me)
@@ -900,7 +907,10 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	cookie, err := r.Cookie(s.cookieName)
 	if err == nil && cookie.Value != "" {
-		_ = s.store.RevokeSession(r.Context(), tokenHash(cookie.Value))
+		if err := s.store.RevokeSession(r.Context(), tokenHash(cookie.Value)); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "session_unavailable", "Unable to revoke login session.")
+			return
+		}
 	}
 	http.SetCookie(w, s.expiredCookie())
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

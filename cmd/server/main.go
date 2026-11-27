@@ -102,6 +102,11 @@ func run() error {
 			KeyID:          cfg.SSOJWTKeyID,
 			TTL:            cfg.SSOJWTTTL,
 		},
+		GatewayAuth: auth.GatewayAuthConfig{
+			ClientID:           cfg.GatewayClientID,
+			RedirectURI:        cfg.GatewayRedirectURI,
+			SessionStatusToken: cfg.GatewayStatusToken,
+		},
 		MarketServerURL:   cfg.MarketServerURL,
 		MarketProxyToken:  cfg.MarketProxyToken,
 		MarketJWTAudience: cfg.MarketJWTAudience,

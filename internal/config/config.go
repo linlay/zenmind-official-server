@@ -37,6 +37,9 @@ type Config struct {
 	SSOJWTAudiences       []string
 	SSOJWTKeyID           string
 	SSOJWTTTL             time.Duration
+	GatewayClientID       string
+	GatewayRedirectURI    string
+	GatewayStatusToken    string
 	MarketJWTAudience     string
 	MarketJWTTTL          time.Duration
 	AuthLoginURL          string
@@ -80,6 +83,9 @@ func FromEnv() (Config, error) {
 		SSOJWTAudiences:       csvEnv("SSO_JWT_AUDIENCES", "market,tunnel,kanban,zenmind-im-server"),
 		SSOJWTKeyID:           env("SSO_JWT_KEY_ID", "default"),
 		SSOJWTTTL:             envDuration("SSO_JWT_TTL", 12*time.Hour),
+		GatewayClientID:       strings.TrimSpace(os.Getenv("GATEWAY_CLIENT_ID")),
+		GatewayRedirectURI:    strings.TrimSpace(os.Getenv("GATEWAY_REDIRECT_URI")),
+		GatewayStatusToken:    strings.TrimSpace(os.Getenv("GATEWAY_SESSION_STATUS_TOKEN")),
 		MarketJWTAudience:     env("MARKET_JWT_AUDIENCE", "market"),
 		MarketJWTTTL:          envDuration("MARKET_JWT_TTL", 90*time.Second),
 		AuthLoginURL:          env("AUTH_LOGIN_URL", "/login"),

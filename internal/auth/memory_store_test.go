@@ -16,6 +16,7 @@ type memoryStore struct {
 	authentik map[string]int64
 	email     map[string]int64
 	tickets   map[string]desktopSsoTicketRecord
+	grants    map[string]gatewayCodeRecord
 	sessions  map[string]sessionRecord
 	oauth     map[string]oauthRequestRecord
 	logins    []LoginLog
@@ -43,6 +44,15 @@ type desktopSsoTicketRecord struct {
 	consumedAt *time.Time
 }
 
+type gatewayCodeRecord struct {
+	sessionHash string
+	clientID    string
+	redirectURI string
+	challenge   string
+	expiresAt   time.Time
+	consumed    bool
+}
+
 type emailCodeRecord struct {
 	email      string
 	codeHash   string
@@ -59,6 +69,7 @@ func newMemoryStore() *memoryStore {
 		authentik: map[string]int64{},
 		email:     map[string]int64{},
 		tickets:   map[string]desktopSsoTicketRecord{},
+		grants:    map[string]gatewayCodeRecord{},
 		sessions:  map[string]sessionRecord{},
 		oauth:     map[string]oauthRequestRecord{},
 		stats:     map[string]int64{},
@@ -336,6 +347,11 @@ func (s *memoryStore) RevokeSession(_ context.Context, tokenHash string) error {
 	if ok {
 		session.revoked = true
 		s.sessions[tokenHash] = session
+		for hash, code := range s.grants {
+			if code.sessionHash == tokenHash {
+				delete(s.grants, hash)
+			}
+		}
 	}
 	return nil
 }
@@ -371,6 +387,46 @@ func (s *memoryStore) ConsumeDesktopSsoTicket(_ context.Context, ticketHash stri
 		return user, ErrDisabledUser
 	}
 	return user, nil
+}
+
+func (s *memoryStore) SaveGatewayCode(_ context.Context, codeHash, sessionHash, clientID, redirectURI, challenge string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for hash, code := range s.grants {
+		if !code.expiresAt.After(now) {
+			delete(s.grants, hash)
+		}
+	}
+	if session, ok := s.sessions[sessionHash]; !ok || session.revoked {
+		return ErrNotFound
+	}
+	s.grants[codeHash] = gatewayCodeRecord{
+		sessionHash: sessionHash, clientID: clientID, redirectURI: redirectURI, challenge: challenge,
+		expiresAt: now.Add(gatewayProofTTL),
+	}
+	return nil
+}
+
+func (s *memoryStore) ConsumeGatewayCode(_ context.Context, codeHash, clientID, redirectURI, challenge string, now time.Time) (int64, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	code, ok := s.grants[codeHash]
+	session := s.sessions[code.sessionHash]
+	if !ok || code.consumed || !code.expiresAt.After(now) ||
+		code.clientID != clientID || code.redirectURI != redirectURI || code.challenge != challenge ||
+		session.revoked || !session.expiresAt.After(now) || !s.users[session.userID].Enabled {
+		return 0, "", ErrNotFound
+	}
+	code.consumed = true
+	s.grants[codeHash] = code
+	return session.userID, code.sessionHash, nil
+}
+
+func (s *memoryStore) GatewaySessionActive(_ context.Context, userID int64, sessionHash string, now time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[sessionHash]
+	return ok && session.userID == userID && !session.revoked && session.expiresAt.After(now) && s.users[userID].Enabled, nil
 }
 
 func (s *memoryStore) TouchLastLogin(_ context.Context, userID int64, loggedInAt time.Time) error {
