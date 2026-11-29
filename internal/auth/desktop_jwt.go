@@ -149,12 +149,6 @@ func (s *identityJWTSigner) issueWithPolicy(
 	ttl time.Duration,
 	sessionStartedAt time.Time,
 ) (identityJWTResult, error) {
-	if s == nil || s.err != nil || s.privateKey == nil || s.issuer == "" {
-		if s != nil && s.err != nil && !errors.Is(s.err, errDesktopJWTNotConfigured) {
-			return identityJWTResult{}, s.err
-		}
-		return identityJWTResult{}, errDesktopJWTNotConfigured
-	}
 	audiences = normalizeJWTAudiences(audiences)
 	if len(audiences) == 0 || ttl <= 0 {
 		return identityJWTResult{}, errDesktopJWTNotConfigured
@@ -162,36 +156,27 @@ func (s *identityJWTSigner) issueWithPolicy(
 
 	now = now.UTC()
 	expiresAt := now.Add(ttl)
-	jti, err := randomToken()
+	registered, err := s.newClaims(user.ID, audiences, now, expiresAt)
 	if err != nil {
 		return identityJWTResult{}, err
 	}
+	registered.NotBefore = jwt.NewNumericDate(now.Add(-5 * time.Second))
 	claims := identityClaims{
-		UserID:       strconv.FormatInt(user.ID, 10),
-		Email:        user.Email,
-		Name:         user.DisplayName,
-		Picture:      user.AvatarURL,
-		Role:         user.Role,
-		AuthProvider: user.AuthProvider,
-		AuthSub:      user.AuthSub,
-		Scope:        scope,
-		SessionID:    sessionID,
-		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    s.issuer,
-			Subject:   "user:" + strconv.FormatInt(user.ID, 10),
-			Audience:  jwt.ClaimStrings(audiences),
-			ExpiresAt: jwt.NewNumericDate(expiresAt),
-			NotBefore: jwt.NewNumericDate(now.Add(-5 * time.Second)),
-			IssuedAt:  jwt.NewNumericDate(now),
-			ID:        jti,
-		},
+		UserID:           strconv.FormatInt(user.ID, 10),
+		Email:            user.Email,
+		Name:             user.DisplayName,
+		Picture:          user.AvatarURL,
+		Role:             user.Role,
+		AuthProvider:     user.AuthProvider,
+		AuthSub:          user.AuthSub,
+		Scope:            scope,
+		SessionID:        sessionID,
+		RegisteredClaims: registered,
 	}
 	if !sessionStartedAt.IsZero() {
 		claims.SessionStartedAtMS = sessionStartedAt.UnixMilli()
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["kid"] = s.keyID
-	signed, err := token.SignedString(s.privateKey)
+	signed, err := s.sign(claims)
 	if err != nil {
 		return identityJWTResult{}, err
 	}
@@ -202,4 +187,31 @@ func (s *identityJWTSigner) issueWithPolicy(
 		Scope:     scope,
 		ExpiresAt: expiresAt,
 	}, nil
+}
+
+func (s *identityJWTSigner) newClaims(userID int64, audiences []string, now, expiresAt time.Time) (jwt.RegisteredClaims, error) {
+	if s == nil || s.privateKey == nil || s.issuer == "" {
+		if s != nil && s.err != nil {
+			return jwt.RegisteredClaims{}, s.err
+		}
+		return jwt.RegisteredClaims{}, errDesktopJWTNotConfigured
+	}
+	jti, err := randomToken()
+	if err != nil {
+		return jwt.RegisteredClaims{}, err
+	}
+	return jwt.RegisteredClaims{
+		Issuer:    s.issuer,
+		Subject:   "user:" + strconv.FormatInt(userID, 10),
+		Audience:  jwt.ClaimStrings(audiences),
+		ExpiresAt: jwt.NewNumericDate(expiresAt),
+		IssuedAt:  jwt.NewNumericDate(now),
+		ID:        jti,
+	}, nil
+}
+
+func (s *identityJWTSigner) sign(claims jwt.Claims) (string, error) {
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	token.Header["kid"] = s.keyID
+	return token.SignedString(s.privateKey)
 }
