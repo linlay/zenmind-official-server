@@ -1,7 +1,15 @@
 .git
 .DS_Store
+.env*
 bin
 tmp
 data
 configs/secrets
+configs/*.pem
+configs/*.key
+configs/*.csv
+configs/subject-migration
+**/*subject-aliases*.csv
+**/subjectmap*.csv
+backups
 *.log
