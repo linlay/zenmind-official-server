@@ -77,7 +77,7 @@ func FromEnv() (Config, error) {
 		SSOJWTPrivateKeyFile:  strings.TrimSpace(os.Getenv("SSO_JWT_PRIVATE_KEY_FILE")),
 		SSOJWTPrivateKeyPEM:   strings.TrimSpace(os.Getenv("SSO_JWT_PRIVATE_KEY_PEM")),
 		SSOJWTIssuer:          strings.TrimSpace(os.Getenv("SSO_JWT_ISSUER")),
-		SSOJWTAudiences:       csvEnv("SSO_JWT_AUDIENCES", "market,tunnel,kanban,zenmind-im-server"),
+		SSOJWTAudiences:       csvEnv("SSO_JWT_AUDIENCES", "zenmind-services"),
 		SSOJWTKeyID:           env("SSO_JWT_KEY_ID", "default"),
 		SSOJWTTTL:             envDuration("SSO_JWT_TTL", 12*time.Hour),
 		MarketJWTAudience:     env("MARKET_JWT_AUDIENCE", "market"),

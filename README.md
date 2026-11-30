@@ -61,7 +61,7 @@ Required values:
 - `DESKTOP_SSO_PROVIDER`, defaulting to `first_party`
 - `DESKTOP_SSO_TICKET_TTL`, defaulting to `2m`
 - `SSO_JWT_PRIVATE_KEY_FILE` or `SSO_JWT_PRIVATE_KEY_PEM`, plus explicit `SSO_JWT_ISSUER`, for Desktop and Market gateway JWT signing. The default file path is `/configs/secrets/zenmind-sso-jwt-private.pem` in the container.
-- `SSO_JWT_AUDIENCES`, defaulting to `market,tunnel,kanban,zenmind-im-server`; `SSO_JWT_TTL`, defaulting to `12h`; `SSO_JWT_KEY_ID`, defaulting to `default`
+- `SSO_JWT_AUDIENCES`, defaulting to `zenmind-services`; `SSO_JWT_TTL`, defaulting to `12h`; `SSO_JWT_KEY_ID`, defaulting to `default`
 - `MARKET_SERVER_URL`, `MARKET_JWT_AUDIENCE=market`, and `MARKET_JWT_TTL=90s`
 - `TRUSTED_PROXY_CIDRS`, restricted to the deployment Docker network such as `172.20.0.0/16`
 - `AUTH_SUCCESS_URL`, `AUTH_FAILURE_URL`
@@ -70,6 +70,8 @@ Required values:
   serves provider avatars through the authenticated `/api/auth/avatar/{version}` route
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`
 - `SQLITE_DB_PATH` for the local SQLite site data store, defaulting to `/data/data.sqlite` in the container
+
+Consumers verify the RS256 signature with the official public PEM and check the issuer, expiration and shared audience. For a rolling migration, first append `zenmind-services` to the issuer’s existing audiences. After outstanding tokens expire and all consumers accept the shared audience, set the issuer to that single value.
 
 Optional values:
 

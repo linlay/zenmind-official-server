@@ -916,7 +916,7 @@ func TestDesktopSSOStartCreatesTicketAndBearerSession(t *testing.T) {
 		t.Fatalf("unexpected JWT identity claims: %#v", claims)
 	}
 	audiences, _ := claims["aud"].([]any)
-	if len(audiences) != 4 || audiences[0] != "market" || audiences[1] != "tunnel" || audiences[2] != "kanban" || audiences[3] != "zenmind-im-server" {
+	if len(audiences) != 1 || audiences[0] != "zenmind-services" {
 		t.Fatalf("unexpected JWT audience: %#v", claims["aud"])
 	}
 	if int64(claims["exp"].(float64)-claims["iat"].(float64)) != int64(12*time.Hour/time.Second) {
@@ -1387,7 +1387,7 @@ func testDesktopJWTConfig(t *testing.T) DesktopJWTConfig {
 			Bytes: x509.MarshalPKCS1PrivateKey(privateKey),
 		})),
 		Issuer:    "https://official.example.test",
-		Audiences: []string{"market", "tunnel", "kanban", "zenmind-im-server"},
+		Audiences: []string{"zenmind-services"},
 		KeyID:     "test-key",
 		TTL:       12 * time.Hour,
 	}
