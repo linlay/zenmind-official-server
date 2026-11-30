@@ -912,8 +912,13 @@ func TestDesktopSSOStartCreatesTicketAndBearerSession(t *testing.T) {
 	if claims["iss"] != "https://official.example.test" || claims["sub"] != "user:2" || claims["email"] != "desktop.user@example.com" || claims["role"] != "user" {
 		t.Fatalf("unexpected JWT claims: %#v", claims)
 	}
-	if claims["scope"] != desktopSsoScope || claims["auth_provider"] != "authentik" || claims["auth_sub"] != "desktop-authentik-subject" {
-		t.Fatalf("unexpected JWT identity claims: %#v", claims)
+	if claims["scope"] != desktopSsoScope {
+		t.Fatalf("unexpected JWT scope: %#v", claims["scope"])
+	}
+	for _, key := range []string{"auth_provider", "auth_sub", "sid", "user_id"} {
+		if _, present := claims[key]; present {
+			t.Errorf("desktop JWT contains retired claim %q", key)
+		}
 	}
 	audiences, _ := claims["aud"].([]any)
 	if len(audiences) != 1 || audiences[0] != "zenmind-services" {
@@ -1195,8 +1200,14 @@ func TestDesktopSSOSessionCreatesSessionFromGoogleIDToken(t *testing.T) {
 	if err := json.NewDecoder(tokenRec.Body).Decode(&tokenBody); err != nil {
 		t.Fatalf("decode token response: %v", err)
 	}
-	if claims := decodeTestJWTClaims(t, tokenBody.AccessToken); claims["auth_provider"] != "google" || claims["email"] != "desktop-user@example.com" {
-		t.Fatalf("unexpected google desktop JWT claims: %#v", claims)
+	claims := decodeTestJWTClaims(t, tokenBody.AccessToken)
+	if claims["email"] != "desktop-user@example.com" {
+		t.Fatalf("unexpected Google desktop JWT email: %#v", claims["email"])
+	}
+	for _, key := range []string{"auth_provider", "auth_sub", "sid", "user_id"} {
+		if _, present := claims[key]; present {
+			t.Errorf("desktop JWT contains retired claim %q", key)
+		}
 	}
 
 	meReq := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
@@ -1303,6 +1314,14 @@ func TestMarketProxyStripsSpoofedIdentityAndInjectsShortJWT(t *testing.T) {
 		t.Fatalf("missing gateway JWT: %#v", received)
 	}
 	claims := decodeTestJWTClaims(t, strings.TrimPrefix(authorization, "Bearer "))
+	if claims["sub"] != "user:1" {
+		t.Fatalf("unexpected gateway subject: %#v", claims["sub"])
+	}
+	for _, key := range []string{"auth_provider", "auth_sub", "sid", "user_id"} {
+		if _, present := claims[key]; present {
+			t.Errorf("Market gateway JWT contains retired claim %q", key)
+		}
+	}
 	audiences, _ := claims["aud"].([]any)
 	if len(audiences) != 1 || audiences[0] != "market" || claims["scope"] != "market" {
 		t.Fatalf("unexpected gateway claims: %#v", claims)

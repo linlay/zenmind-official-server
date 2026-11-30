@@ -73,6 +73,8 @@ Required values:
 
 Consumers verify the RS256 signature with the official public PEM and check the issuer, expiration and shared audience. For a rolling migration, first append `zenmind-services` to the issuer’s existing audiences. After outstanding tokens expire and all consumers accept the shared audience, set the issuer to that single value.
 
+Desktop and Market gateway JWTs identify the user with `sub` in the format `user:<id>`. Before deploying this issuer, upgrade Market and any other consumers that still require `user_id`, and roll out the Desktop version that uses `session_started_at_ms` for realtime session identity. Market reads the numeric ID from `sub` to preserve its existing account associations.
+
 Optional values:
 
 - `GOOGLE_DESKTOP_CLIENT_ID` when the desktop app uses a separate Google OAuth client id

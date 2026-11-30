@@ -45,15 +45,11 @@ type identityJWTResult struct {
 }
 
 type identityClaims struct {
-	UserID             string `json:"user_id"`
 	Email              string `json:"email"`
 	Name               string `json:"name"`
 	Picture            string `json:"picture,omitempty"`
 	Role               string `json:"role"`
-	AuthProvider       string `json:"auth_provider"`
-	AuthSub            string `json:"auth_sub,omitempty"`
 	Scope              string `json:"scope"`
-	SessionID          string `json:"sid"`
 	SessionStartedAtMS int64  `json:"session_started_at_ms,omitempty"`
 	jwt.RegisteredClaims
 }
@@ -136,14 +132,13 @@ func (s *identityJWTSigner) configured() bool {
 	return s != nil && s.err == nil && s.privateKey != nil && s.issuer != "" && len(s.audiences) > 0
 }
 
-func (s *identityJWTSigner) issue(user User, now time.Time, sessionID string, sessionStartedAt time.Time) (identityJWTResult, error) {
-	return s.issueWithPolicy(user, now, sessionID, s.audiences, desktopSsoScope, s.ttl, sessionStartedAt)
+func (s *identityJWTSigner) issue(user User, now time.Time, sessionStartedAt time.Time) (identityJWTResult, error) {
+	return s.issueWithPolicy(user, now, s.audiences, desktopSsoScope, s.ttl, sessionStartedAt)
 }
 
 func (s *identityJWTSigner) issueWithPolicy(
 	user User,
 	now time.Time,
-	sessionID string,
 	audiences []string,
 	scope string,
 	ttl time.Duration,
@@ -167,15 +162,11 @@ func (s *identityJWTSigner) issueWithPolicy(
 		return identityJWTResult{}, err
 	}
 	claims := identityClaims{
-		UserID:       strconv.FormatInt(user.ID, 10),
-		Email:        user.Email,
-		Name:         user.DisplayName,
-		Picture:      user.AvatarURL,
-		Role:         user.Role,
-		AuthProvider: user.AuthProvider,
-		AuthSub:      user.AuthSub,
-		Scope:        scope,
-		SessionID:    sessionID,
+		Email:   user.Email,
+		Name:    user.DisplayName,
+		Picture: user.AvatarURL,
+		Role:    user.Role,
+		Scope:   scope,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    s.issuer,
 			Subject:   "user:" + strconv.FormatInt(user.ID, 10),

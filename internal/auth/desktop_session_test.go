@@ -51,7 +51,7 @@ func TestDesktopJWTSessionStartSurvivesTokenRenewal(t *testing.T) {
 	started := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	user := User{ID: 42, Enabled: true}
 	for _, now := range []time.Time{started.Add(time.Minute), started.Add(30 * time.Minute)} {
-		result, err := signer.issue(user, now, "same-session", started)
+		result, err := signer.issue(user, now, started)
 		if err != nil {
 			t.Fatal(err)
 		}
