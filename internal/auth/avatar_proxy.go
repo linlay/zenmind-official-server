@@ -120,6 +120,10 @@ func avatarVersion(user User) string {
 }
 
 func (p *avatarProxy) publicURL(user User) string {
+	return p.publicURLAt(user, "/api/auth/avatar/")
+}
+
+func (p *avatarProxy) publicURLAt(user User, route string) string {
 	rawURL := strings.TrimSpace(user.AvatarURL)
 	if rawURL == "" {
 		return ""
@@ -136,7 +140,7 @@ func (p *avatarProxy) publicURL(user User) string {
 	if _, ok := p.sourceURL(user.AvatarURL); !ok {
 		return ""
 	}
-	return p.publicOrigin + "/api/auth/avatar/" + avatarVersion(user)
+	return p.publicOrigin + route + avatarVersion(user)
 }
 
 func (p *avatarProxy) cacheUserDir(user User) string {

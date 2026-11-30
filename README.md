@@ -31,6 +31,7 @@ Go 1.26 backend for the ZenMind official site login flow.
 - `GET /api/auth/sso/session`
 - `GET /api/auth/csrf`
 - `GET /api/auth/me`
+- `GET /api/userinfo`
 - `GET /api/auth/avatar/{version}`
 - `POST /api/auth/logout`
 - `/api/market/*`
@@ -74,6 +75,8 @@ Required values:
 Consumers verify the RS256 signature with the official public PEM and check the issuer, expiration and shared audience. For a rolling migration, first append `zenmind-services` to the issuer’s existing audiences. After outstanding tokens expire and all consumers accept the shared audience, set the issuer to that single value.
 
 Desktop and Market gateway JWTs identify the user with `sub` in the format `user:<id>`. Before deploying this issuer, upgrade Market and any other consumers that still require `user_id`, and roll out the Desktop version that uses `session_started_at_ms` for realtime session identity. Market reads the numeric ID from `sub` to preserve its existing account associations.
+
+`GET /api/userinfo` accepts an official Bearer JWT with the `zenmind-services` audience and `profile` scope. It returns `sub`, `name`, `email`, and `picture` from the current enabled account. The endpoint accepts both existing `user:<id>` and numeric-string subjects while consumers migrate. Clients can use the same Bearer token to retrieve a proxied `picture` URL on the official site.
 
 Optional values:
 

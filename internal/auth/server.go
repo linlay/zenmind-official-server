@@ -171,6 +171,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/csrf", s.csrf)
 	mux.HandleFunc("GET /api/auth/me", s.me)
 	mux.HandleFunc("GET /api/auth/avatar/{version}", s.avatar)
+	mux.HandleFunc("GET /api/userinfo", s.userInfo)
+	mux.HandleFunc("GET /api/userinfo/avatar/{version}", s.userInfoAvatar)
 	mux.HandleFunc("POST /api/auth/logout", s.logout)
 	mux.HandleFunc("/api/market/", s.marketProxy)
 	return securityHeaders(mux)

@@ -89,6 +89,7 @@ type Store interface {
 	EnsureSchema(ctx context.Context) error
 	EnsureAdmin(ctx context.Context, email, passwordHash string) error
 	FindLocalUserByEmail(ctx context.Context, email string) (User, error)
+	FindUserByID(ctx context.Context, userID int64) (User, error)
 	FindUserBySession(ctx context.Context, tokenHash string, now time.Time) (User, error)
 	UpsertGoogleUser(ctx context.Context, identity GoogleIdentity, ip string) (User, error)
 	UpsertAuthentikUser(ctx context.Context, identity AuthentikIdentity, ip string) (User, error)
@@ -323,6 +324,18 @@ func (s *MySQLStore) FindLocalUserByEmail(ctx context.Context, email string) (Us
 		normalizeEmail(email),
 	)
 	return scanUserWithPassword(row)
+}
+
+func (s *MySQLStore) FindUserByID(ctx context.Context, userID int64) (User, error) {
+	user, err := scanUserWithPassword(s.db.QueryRowContext(
+		ctx,
+		userSelectList+`, '' AS PASSWORD_HASH_ FROM auth_user u WHERE u.ID_ = ?`,
+		userID,
+	))
+	if err == nil && !user.Enabled {
+		err = ErrDisabledUser
+	}
+	return user, err
 }
 
 func (s *MySQLStore) FindUserBySession(ctx context.Context, tokenHash string, now time.Time) (User, error) {

@@ -104,6 +104,19 @@ func (s *memoryStore) FindLocalUserByEmail(_ context.Context, email string) (Use
 	return s.users[userID], nil
 }
 
+func (s *memoryStore) FindUserByID(_ context.Context, userID int64) (User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	user, ok := s.users[userID]
+	if !ok {
+		return User{}, ErrNotFound
+	}
+	if !user.Enabled {
+		return User{}, ErrDisabledUser
+	}
+	return user, nil
+}
+
 func (s *memoryStore) FindUserBySession(_ context.Context, tokenHash string, now time.Time) (User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
