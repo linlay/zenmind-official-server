@@ -35,6 +35,7 @@ type Config struct {
 	SSOJWTPrivateKeyPEM   string
 	SSOJWTIssuer          string
 	SSOJWTAudiences       []string
+	SSOJWTSubjectFormat   string
 	SSOJWTKeyID           string
 	SSOJWTTTL             time.Duration
 	MarketJWTAudience     string
@@ -78,6 +79,7 @@ func FromEnv() (Config, error) {
 		SSOJWTPrivateKeyPEM:   strings.TrimSpace(os.Getenv("SSO_JWT_PRIVATE_KEY_PEM")),
 		SSOJWTIssuer:          strings.TrimSpace(os.Getenv("SSO_JWT_ISSUER")),
 		SSOJWTAudiences:       csvEnv("SSO_JWT_AUDIENCES", "zenmind-services"),
+		SSOJWTSubjectFormat:   env("SSO_JWT_SUBJECT_FORMAT", "legacy"),
 		SSOJWTKeyID:           env("SSO_JWT_KEY_ID", "default"),
 		SSOJWTTTL:             envDuration("SSO_JWT_TTL", 12*time.Hour),
 		MarketJWTAudience:     env("MARKET_JWT_AUDIENCE", "market"),
@@ -101,6 +103,10 @@ func FromEnv() (Config, error) {
 		MarketProxyToken:      os.Getenv("MARKET_PROXY_TOKEN"),
 		SQLiteDBPath:          env(sqliteDBPathEnv, defaultSQLiteDBPath),
 		UpdatesDir:            env("UPDATES_DIR", "/data/updates"),
+	}
+
+	if cfg.SSOJWTSubjectFormat != "legacy" && cfg.SSOJWTSubjectFormat != "uuid" {
+		return cfg, errors.New("SSO_JWT_SUBJECT_FORMAT must be legacy or uuid")
 	}
 
 	cfg.DatabaseURL = os.Getenv("DATABASE_URL")

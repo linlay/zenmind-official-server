@@ -37,10 +37,12 @@ func (s *Server) requireUserInfoUser(w http.ResponseWriter, r *http.Request) (Us
 		jwt.WithExpirationRequired(),
 		jwt.WithTimeFunc(s.now),
 	)
-	// Accept the old prefixed subject during the issuer and consumer migration.
+	// Resolve UUID subjects by their persisted mapping and accept both legacy forms.
+	isPublicSubject := validPublicSubject(claims.Subject)
 	numericSubject := strings.TrimPrefix(claims.Subject, "user:")
 	userID, parseErr := strconv.ParseInt(numericSubject, 10, 64)
-	if err != nil || parseErr != nil || userID <= 0 || strconv.FormatInt(userID, 10) != numericSubject {
+	validLegacySubject := parseErr == nil && userID > 0 && strconv.FormatInt(userID, 10) == numericSubject
+	if err != nil || (!isPublicSubject && !validLegacySubject) {
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "A valid official identity token is required.")
 		return User{}, "", false
@@ -50,7 +52,12 @@ func (s *Server) requireUserInfoUser(w http.ResponseWriter, r *http.Request) (Us
 		writeError(w, http.StatusForbidden, "insufficient_scope", "Profile scope required.")
 		return User{}, "", false
 	}
-	user, err := s.store.FindUserByID(r.Context(), userID)
+	var user User
+	if isPublicSubject {
+		user, err = s.store.FindUserByPublicSubject(r.Context(), claims.Subject)
+	} else {
+		user, err = s.store.FindUserByID(r.Context(), userID)
+	}
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrDisabledUser):
 		writeError(w, http.StatusForbidden, "account_unavailable", "This account is unavailable.")

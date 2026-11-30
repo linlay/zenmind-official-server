@@ -90,6 +90,8 @@ type Store interface {
 	EnsureAdmin(ctx context.Context, email, passwordHash string) error
 	FindLocalUserByEmail(ctx context.Context, email string) (User, error)
 	FindUserByID(ctx context.Context, userID int64) (User, error)
+	FindUserByPublicSubject(ctx context.Context, subject string) (User, error)
+	PublicSubjectForUser(ctx context.Context, userID int64) (string, error)
 	FindUserBySession(ctx context.Context, tokenHash string, now time.Time) (User, error)
 	UpsertGoogleUser(ctx context.Context, identity GoogleIdentity, ip string) (User, error)
 	UpsertAuthentikUser(ctx context.Context, identity AuthentikIdentity, ip string) (User, error)
@@ -149,6 +151,13 @@ func (s *MySQLStore) EnsureSchema(ctx context.Context) error {
 			UNIQUE KEY UK_AUTH_USER_PROVIDER_SUB (AUTH_PROVIDER_, AUTH_SUB_),
 			KEY IDX_AUTH_USER_EMAIL (EMAIL_)
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE IF NOT EXISTS auth_user_subject (
+			USER_ID_ BIGINT UNSIGNED NOT NULL,
+			SUBJECT_ CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+			PRIMARY KEY (USER_ID_),
+			UNIQUE KEY UK_AUTH_USER_PUBLIC_SUBJECT (SUBJECT_),
+			CONSTRAINT FK_AUTH_USER_SUBJECT_USER FOREIGN KEY (USER_ID_) REFERENCES auth_user (ID_) ON DELETE CASCADE
+		) ENGINE=InnoDB`,
 		`CREATE TABLE IF NOT EXISTS auth_local_credential (
 			USER_ID_ BIGINT UNSIGNED NOT NULL,
 			PASSWORD_HASH_ VARCHAR(255) NOT NULL,

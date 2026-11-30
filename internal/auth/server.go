@@ -789,7 +789,12 @@ func (s *Server) desktopSsoToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "server_error", "Unable to read login session.")
 		return
 	}
-	jwtToken, err := s.desktopJWTSigner.issue(tokenUser, s.now(), startedAt)
+	subject, err := s.jwtSubject(r.Context(), user.ID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "sso_subject_unavailable", "Unable to resolve the account's token subject.")
+		return
+	}
+	jwtToken, err := s.desktopJWTSigner.issue(tokenUser, subject, s.now(), startedAt)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "sso_jwt_not_configured", "Desktop SSO JWT signer is not configured.")
 		return
@@ -983,8 +988,14 @@ func (s *Server) marketProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		tokenUser := user
 		tokenUser.AvatarURL = s.avatarProxy.publicURL(user)
+		subject, err := s.jwtSubject(r.Context(), user.ID)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "sso_subject_unavailable", "Unable to resolve the account's token subject.")
+			return
+		}
 		jwtToken, signErr := s.desktopJWTSigner.issueWithPolicy(
 			tokenUser,
+			subject,
 			s.now(),
 			[]string{s.marketJWTAudience},
 			"market",

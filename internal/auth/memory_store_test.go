@@ -5,12 +5,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 type memoryStore struct {
 	mu        sync.Mutex
 	nextID    int64
 	users     map[int64]User
+	subjects  map[int64]string
 	local     map[string]int64
 	google    map[string]int64
 	authentik map[string]int64
@@ -54,6 +57,7 @@ func newMemoryStore() *memoryStore {
 	return &memoryStore{
 		nextID:    1,
 		users:     map[int64]User{},
+		subjects:  map[int64]string{},
 		local:     map[string]int64{},
 		google:    map[string]int64{},
 		authentik: map[string]int64{},
@@ -115,6 +119,36 @@ func (s *memoryStore) FindUserByID(_ context.Context, userID int64) (User, error
 		return User{}, ErrDisabledUser
 	}
 	return user, nil
+}
+
+func (s *memoryStore) PublicSubjectForUser(_ context.Context, userID int64) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.users[userID]; !ok {
+		return "", ErrNotFound
+	}
+	if subject, ok := s.subjects[userID]; ok {
+		return subject, nil
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return "", err
+	}
+	s.subjects[userID] = id.String()
+	return id.String(), nil
+}
+
+func (s *memoryStore) FindUserByPublicSubject(ctx context.Context, subject string) (User, error) {
+	s.mu.Lock()
+	var userID int64
+	for id, publicSubject := range s.subjects {
+		if publicSubject == subject {
+			userID = id
+			break
+		}
+	}
+	s.mu.Unlock()
+	return s.FindUserByID(ctx, userID)
 }
 
 func (s *memoryStore) FindUserBySession(_ context.Context, tokenHash string, now time.Time) (User, error) {

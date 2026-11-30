@@ -74,9 +74,11 @@ Required values:
 
 Consumers verify the RS256 signature with the official public PEM and check the issuer, expiration and shared audience. For a rolling migration, first append `zenmind-services` to the issuer’s existing audiences. After outstanding tokens expire and all consumers accept the shared audience, set the issuer to that single value.
 
-Desktop and Market gateway JWTs identify the user with `sub` in the format `user:<id>`. Before deploying this issuer, upgrade Market and any other consumers that still require `user_id`, and roll out the Desktop version that uses `session_started_at_ms` for realtime session identity. Market reads the numeric ID from `sub` to preserve its existing account associations.
+Desktop and Market gateway JWTs use `sub` as the stable account identifier. The default `SSO_JWT_SUBJECT_FORMAT=legacy` emits `user:<id>`. With `SSO_JWT_SUBJECT_FORMAT=uuid`, the issuer emits a random UUID v4 persisted for that account in `auth_user_subject`. Key rotation, profile changes, and new login sessions preserve the UUID.
 
-`GET /api/userinfo` accepts an official Bearer JWT with the `zenmind-services` audience and `profile` scope. It returns `sub`, `name`, `email`, and `picture` from the current enabled account. The endpoint accepts both existing `user:<id>` and numeric-string subjects while consumers migrate. Clients can use the same Bearer token to retrieve a proxied `picture` URL on the official site.
+`GET /api/userinfo` accepts an official Bearer JWT with the `zenmind-services` audience and `profile` scope. It returns the token's `sub` and the current enabled account's `name`, `email`, and `picture`. UUID, `user:<id>`, and legacy numeric-string subjects resolve to the same account. Clients can use the same Bearer token to retrieve a proxied `picture` URL on the official site.
+
+For the UUID rollout, deploy the schema with legacy issuance still active. Run `/app/zenmind-subjectmap` in the deployed server's environment after the schema is ready. The command assigns missing UUIDs and writes a CSV containing only `public_sub` and `legacy_sub`. Store it as a private deployment artifact and use it to seed consumer account aliases. Market's existing IDs use the numeric part of `legacy_sub`. Coordinate the final export with the issuer cutover so every account that could have legacy consumer data is included. Verify account continuity in each consumer, then enable UUID issuance. Legacy-format tokens remain readable for their original lifetime.
 
 Optional values:
 

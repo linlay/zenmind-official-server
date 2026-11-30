@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,21 +18,23 @@ const desktopSsoScope = "profile market tunnel kanban im"
 var errDesktopJWTNotConfigured = errors.New("desktop SSO JWT signer is not configured")
 
 type DesktopJWTConfig struct {
-	PrivateKeyFile string
-	PrivateKeyPEM  string
-	Issuer         string
-	Audiences      []string
-	KeyID          string
-	TTL            time.Duration
+	PrivateKeyFile   string
+	PrivateKeyPEM    string
+	Issuer           string
+	Audiences        []string
+	UsePublicSubject bool
+	KeyID            string
+	TTL              time.Duration
 }
 
 type identityJWTSigner struct {
-	privateKey *rsa.PrivateKey
-	issuer     string
-	audiences  []string
-	keyID      string
-	ttl        time.Duration
-	err        error
+	privateKey       *rsa.PrivateKey
+	issuer           string
+	audiences        []string
+	usePublicSubject bool
+	keyID            string
+	ttl              time.Duration
+	err              error
 }
 
 type identityJWTResult struct {
@@ -60,10 +61,11 @@ func newIdentityJWTSigner(config DesktopJWTConfig) *identityJWTSigner {
 		ttl = 12 * time.Hour
 	}
 	signer := &identityJWTSigner{
-		issuer:    strings.TrimSpace(config.Issuer),
-		audiences: normalizeJWTAudiences(config.Audiences),
-		keyID:     strings.TrimSpace(config.KeyID),
-		ttl:       ttl,
+		issuer:           strings.TrimSpace(config.Issuer),
+		audiences:        normalizeJWTAudiences(config.Audiences),
+		usePublicSubject: config.UsePublicSubject,
+		keyID:            strings.TrimSpace(config.KeyID),
+		ttl:              ttl,
 	}
 	if signer.keyID == "" {
 		signer.keyID = "default"
@@ -132,12 +134,13 @@ func (s *identityJWTSigner) configured() bool {
 	return s != nil && s.err == nil && s.privateKey != nil && s.issuer != "" && len(s.audiences) > 0
 }
 
-func (s *identityJWTSigner) issue(user User, now time.Time, sessionStartedAt time.Time) (identityJWTResult, error) {
-	return s.issueWithPolicy(user, now, s.audiences, desktopSsoScope, s.ttl, sessionStartedAt)
+func (s *identityJWTSigner) issue(user User, subject string, now time.Time, sessionStartedAt time.Time) (identityJWTResult, error) {
+	return s.issueWithPolicy(user, subject, now, s.audiences, desktopSsoScope, s.ttl, sessionStartedAt)
 }
 
 func (s *identityJWTSigner) issueWithPolicy(
 	user User,
+	subject string,
 	now time.Time,
 	audiences []string,
 	scope string,
@@ -169,7 +172,7 @@ func (s *identityJWTSigner) issueWithPolicy(
 		Scope:   scope,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    s.issuer,
-			Subject:   "user:" + strconv.FormatInt(user.ID, 10),
+			Subject:   subject,
 			Audience:  jwt.ClaimStrings(audiences),
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			NotBefore: jwt.NewNumericDate(now.Add(-5 * time.Second)),

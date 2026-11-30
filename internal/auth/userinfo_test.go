@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,10 @@ func TestUserInfoResolvesBothOfficialSubjectFormats(t *testing.T) {
 	user := User{ID: 6, Enabled: true, Email: "current@example.test", DisplayName: "Current Name", AvatarURL: "https://avatars.example.test/picture.png"}
 	store.users[user.ID] = user
 	store.users[7] = User{ID: 7}
+	publicSubject, err := store.PublicSubjectForUser(t.Context(), user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := testDesktopJWTConfig(t)
 	s := NewServer(store, ServerOptions{
 		DesktopJWT: cfg,
@@ -32,6 +37,8 @@ func TestUserInfoResolvesBothOfficialSubjectFormats(t *testing.T) {
 	}{
 		{"legacy", "user:6", "zenmind-services", "profile market", http.StatusOK},
 		{"numeric", "6", "zenmind-services", "profile", http.StatusOK},
+		{"public UUID", publicSubject, "zenmind-services", "profile", http.StatusOK},
+		{"unknown public UUID", "6db6f525-a3b8-46e8-b619-57ad5faee37b", "zenmind-services", "profile", http.StatusForbidden},
 		{"ambiguous ID", "06", "zenmind-services", "profile", http.StatusUnauthorized},
 		{"market proxy", "6", "market", "market", http.StatusUnauthorized},
 		{"missing profile scope", "6", "zenmind-services", "market", http.StatusForbidden},
@@ -70,5 +77,47 @@ func TestUserInfoResolvesBothOfficialSubjectFormats(t *testing.T) {
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/userinfo", nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous userinfo status = %d", rec.Code)
+	}
+}
+
+func TestDesktopIssueUsesStablePublicSubjectWhenEnabled(t *testing.T) {
+	store := newMemoryStore()
+	if err := EnsureInitialAdmin(t.Context(), store, "admin@example.test", "password"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testDesktopJWTConfig(t)
+	cfg.UsePublicSubject = true
+	handler := NewServer(store, ServerOptions{DesktopJWT: cfg}).Routes()
+	login := func() *http.Cookie {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"email":"admin@example.test","password":"password"}`))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("login status = %d: %s", rec.Code, rec.Body.String())
+		}
+		return rec.Result().Cookies()[0]
+	}
+	var subject string
+	for _, cookie := range []*http.Cookie{login(), login()} {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/desktop-sso/token", nil)
+		req.AddCookie(cookie)
+		req.Header.Set("X-CSRF-Token", csrfTokenForCookie(t, handler, cookie))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("token status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			AccessToken string `json:"accessToken"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		issued, _ := decodeTestJWTClaims(t, body.AccessToken)["sub"].(string)
+		if !validPublicSubject(issued) || (subject != "" && issued != subject) {
+			t.Fatalf("unstable or invalid public token subject %q", issued)
+		}
+		subject = issued
 	}
 }
