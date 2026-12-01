@@ -53,8 +53,9 @@ type marketJWTProfile struct {
 
 type identityClaims struct {
 	*marketJWTProfile
-	Role  string `json:"role"`
-	Scope string `json:"scope"`
+	Role             string `json:"role"`
+	Scope            string `json:"scope"`
+	GatewaySessionID string `json:"sid,omitempty"`
 	jwt.RegisteredClaims
 }
 

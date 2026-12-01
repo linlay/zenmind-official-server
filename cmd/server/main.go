@@ -68,7 +68,13 @@ func run() error {
 	}
 	defer updateFiles.Close()
 
+	gatewayBrowser, err := auth.GatewayBrowserFromEnv()
+	if err != nil {
+		return err
+	}
+
 	app := auth.NewServer(store, auth.ServerOptions{
+		GatewayBrowser:    gatewayBrowser,
 		CookieName:        cfg.CookieName,
 		CookieSecure:      cfg.CookieSecure,
 		SessionTTL:        cfg.SessionTTL,
