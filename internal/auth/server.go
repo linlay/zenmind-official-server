@@ -38,7 +38,7 @@ type Server struct {
 	desktopSSOProvider string
 	desktopTicketTTL   time.Duration
 	desktopJWTSigner   *identityJWTSigner
-	gatewayBrowser     *GatewayBrowserConfig
+	webOIDCClient      *WebOIDCClient
 	marketServerURL    string
 	marketProxyToken   string
 	marketJWTAudience  string
@@ -66,7 +66,7 @@ type ServerOptions struct {
 	DesktopSSOProvider string
 	DesktopTicketTTL   time.Duration
 	DesktopJWT         DesktopJWTConfig
-	GatewayBrowser     *GatewayBrowserConfig
+	WebOIDCClient      *WebOIDCClient
 	MarketServerURL    string
 	MarketProxyToken   string
 	MarketJWTAudience  string
@@ -136,7 +136,7 @@ func NewServer(store Store, opts ServerOptions) *Server {
 		desktopSSOProvider: normalizeDesktopSSOProvider(opts.DesktopSSOProvider),
 		desktopTicketTTL:   desktopTicketTTL,
 		desktopJWTSigner:   newIdentityJWTSigner(opts.DesktopJWT),
-		gatewayBrowser:     opts.GatewayBrowser,
+		webOIDCClient:      opts.WebOIDCClient,
 		marketServerURL:    strings.TrimRight(strings.TrimSpace(opts.MarketServerURL), "/"),
 		marketProxyToken:   strings.TrimSpace(opts.MarketProxyToken),
 		marketJWTAudience:  marketJWTAudience,
@@ -153,11 +153,11 @@ func NewServer(store Store, opts ServerOptions) *Server {
 
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /.well-known/openid-configuration", s.desktopDiscovery)
-	mux.HandleFunc("GET /oauth2/authorize", s.desktopAuthorize)
-	mux.HandleFunc("POST /oauth2/token", s.desktopToken)
-	mux.HandleFunc("GET /oauth2/jwks", s.desktopJWKS)
-	mux.HandleFunc("POST /oauth2/revoke", s.desktopRevoke)
+	mux.HandleFunc("GET /.well-known/openid-configuration", s.oidcDiscovery)
+	mux.HandleFunc("GET /oauth2/authorize", s.oidcAuthorize)
+	mux.HandleFunc("POST /oauth2/token", s.oidcToken)
+	mux.HandleFunc("GET /oauth2/jwks", s.oidcJWKS)
+	mux.HandleFunc("POST /oauth2/revoke", s.oidcRevoke)
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/installers", s.installers)
 	mux.HandleFunc("GET /api/updates/{name}", s.desktopLatest)
@@ -184,9 +184,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/csrf", s.csrf)
 	mux.HandleFunc("GET /api/auth/me", s.me)
 	mux.HandleFunc("GET /api/auth/avatar/{version}", s.avatar)
-	mux.HandleFunc("GET /api/auth/gateway/authorize", s.gatewayAuthorize)
-	mux.HandleFunc("POST /api/auth/gateway/token", s.gatewayToken)
-	mux.HandleFunc("POST /api/auth/gateway/session-status", s.gatewaySessionStatus)
+	mux.HandleFunc("POST /api/auth/session-status", s.oidcSessionStatus)
 	mux.HandleFunc("GET /api/userinfo", s.userInfo)
 	mux.HandleFunc("GET /api/userinfo/avatar/{version}", s.userInfoAvatar)
 	mux.HandleFunc("POST /api/auth/logout", s.logout)

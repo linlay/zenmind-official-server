@@ -68,13 +68,13 @@ func run() error {
 	}
 	defer updateFiles.Close()
 
-	gatewayBrowser, err := auth.GatewayBrowserFromEnv()
+	webOIDCClient, err := auth.WebOIDCClientFromEnv(cfg.DesktopOIDCClientID)
 	if err != nil {
 		return err
 	}
 
 	app := auth.NewServer(store, auth.ServerOptions{
-		GatewayBrowser:    gatewayBrowser,
+		WebOIDCClient:     webOIDCClient,
 		DesktopClientID:   cfg.DesktopOIDCClientID,
 		CookieName:        cfg.CookieName,
 		CookieSecure:      cfg.CookieSecure,

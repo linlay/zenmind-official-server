@@ -33,7 +33,7 @@ func (s *Server) requireUserInfoUser(w http.ResponseWriter, r *http.Request, ava
 	},
 		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
 		jwt.WithIssuer(signer.issuer),
-		jwt.WithAudience("zenmind-services"),
+		jwt.WithAudience("zenmind-services", signer.issuer+"/api/userinfo"),
 		jwt.WithExpirationRequired(),
 		jwt.WithTimeFunc(s.now),
 	)

@@ -28,6 +28,7 @@ Go 1.26 backend for the ZenMind official site login flow.
 - `GET /api/auth/sso/session`
 - `GET /api/auth/csrf`
 - `GET /api/auth/me`
+- `POST /api/auth/session-status` with a service credential for session-bound web clients
 - `GET /api/userinfo`
 - `GET /api/auth/avatar/{version}`
 - `POST /api/auth/logout`
@@ -70,6 +71,8 @@ Required values:
 - `SQLITE_DB_PATH` for the local SQLite site data store, defaulting to `/data/data.sqlite` in the container
 
 Desktop signs in through the system browser using authorization code and S256 PKCE. Compose registers the public client through `DESKTOP_OIDC_CLIENT_ID`. Enabling it retires the old Desktop ticket routes. Ship the website proxy, API and Desktop configuration together. Desktop requests `openid profile email` by default. The token endpoint returns a client-audience ID token and the existing resource-audience business JWT. The current website account and configured subject format are reused. Refresh credentials are rotated on use and stored as hashes in MySQL. Replay revokes the grant family. Desktop logout revokes that family and leaves the system browser session available.
+
+To register a web application alongside Desktop, set `WEB_OIDC_CLIENT_ID`, `WEB_OIDC_REDIRECT_URI` (an exact HTTPS callback), and `OIDC_SESSION_STATUS_TOKEN_FILE` (a service credential shared with the relying party). Both clients use the published authorization, token and JWKS endpoints. The web application requests `openid` with S256 PKCE, state and nonce. Its ID token carries the web client audience, the existing account subject and a website session ID. Its access token permits a subject-only UserInfo lookup. The optional discovery field `session_status_endpoint` advertises the service-authenticated JSON endpoint that accepts `sub` and `sid` and returns `active` for that website session.
 
 Consumers verify the RS256 signature with the official public PEM and check the issuer, expiration and shared audience. For a rolling migration, first append `zenmind-services` to the issuer’s existing audiences. After outstanding tokens expire and all consumers accept the shared audience, set the issuer to that single value.
 

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,8 @@ func TestDesktopOIDCMySQLLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	const client = "native-client"
-	server := NewServer(store, ServerOptions{DesktopClientID: client, DesktopJWT: testDesktopJWTConfig(t)})
+	web := &WebOIDCClient{ClientID: "web-client", RedirectURL: "https://web.example.test/login/callback", StatusToken: "fixture-service-token"}
+	server := NewServer(store, ServerOptions{DesktopClientID: client, WebOIDCClient: web, DesktopJWT: testDesktopJWTConfig(t)})
 	handler := server.Routes()
 	session, _, expiry, err := server.createSession(httptest.NewRequest("GET", "/", nil), user.ID)
 	if err != nil {
@@ -130,4 +132,80 @@ func TestDesktopOIDCMySQLLifecycle(t *testing.T) {
 	code = start()
 	server.now = func() time.Time { return time.Now().Add(10 * time.Minute) }
 	redeem(code, verifier, 400)
+	server.now = time.Now
+	t.Run("web client", func(t *testing.T) {
+		params := url.Values{"client_id": {web.ClientID}, "redirect_uri": {web.RedirectURL}, "response_type": {"code"}, "scope": {"openid"},
+			"nonce": {"web-nonce"}, "state": {"web-state"}, "code_challenge_method": {"S256"}, "code_challenge": {pkceChallenge(verifier)}}
+		authorize := func(browser bool) *httptest.ResponseRecorder {
+			t.Helper()
+			return request("GET", "/oauth2/authorize?"+params.Encode(), nil, "", browser)
+		}
+		params.Set("redirect_uri", redirect)
+		body(authorize(false), 400)
+		params.Set("redirect_uri", web.RedirectURL)
+		params.Set("client_id", client)
+		body(authorize(false), 400)
+		params.Set("client_id", web.ClientID)
+		if rec := authorize(false); rec.Code != 303 || !strings.Contains(rec.Header().Get("Location"), "return_to=") {
+			t.Fatal("missing anonymous web login continuation")
+		}
+		webCode := func() string {
+			t.Helper()
+			rec := authorize(true)
+			loc, err := url.Parse(rec.Header().Get("Location"))
+			if err != nil || rec.Code != 303 || loc.Scheme+"://"+loc.Host+loc.Path != web.RedirectURL || loc.Query().Get("state") != "web-state" || loc.Query().Get("code") == "" {
+				t.Fatal("invalid web callback")
+			}
+			return loc.Query().Get("code")
+		}
+		exchange := func(code, verifier string, status int) map[string]any {
+			t.Helper()
+			return body(request("POST", "/oauth2/token", url.Values{"client_id": {web.ClientID}, "redirect_uri": {web.RedirectURL}, "grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {verifier}}, "", false), status)
+		}
+		exchange(start(), verifier, 400)
+		code := webCode()
+		redeem(code, verifier, 400)
+		exchange(code, bad, 400)
+		result := exchange(code, verifier, 200)
+		exchange(code, verifier, 400)
+		if result["scope"] != "openid" || result["refresh_token"] != nil {
+			t.Fatal("web login returned desktop grants")
+		}
+		token, err := jwt.Parse(result["id_token"].(string), func(*jwt.Token) (any, error) { return &server.desktopJWTSigner.privateKey.PublicKey, nil },
+			jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(server.desktopJWTSigner.issuer), jwt.WithAudience(web.ClientID), jwt.WithExpirationRequired())
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims := token.Claims.(jwt.MapClaims)
+		if claims["sub"] != sub || claims["sid"] != tokenHash(session) || claims["nonce"] != "web-nonce" {
+			t.Fatal("invalid identity or session binding")
+		}
+		info := body(request("GET", "/api/userinfo", nil, result["access_token"].(string), false), 200)
+		access := decodeTestJWTClaims(t, result["access_token"].(string))
+		if len(info) != 1 || info["sub"] != sub || access["scope"] != "openid" || !slices.Equal(access["aud"].([]any), []any{server.desktopJWTSigner.issuer + "/api/userinfo"}) {
+			t.Fatal("web access token has unexpected audience or profile access")
+		}
+		body(request("GET", "/api/userinfo", nil, result["id_token"].(string), false), 401)
+		status := func(subject, credential string, expected int) any {
+			input, _ := json.Marshal(map[string]string{"sid": tokenHash(session), "sub": subject})
+			req := httptest.NewRequest("POST", "/api/auth/session-status", strings.NewReader(string(input)))
+			req.Header.Set("Authorization", "Bearer "+credential)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return body(rec, expected)["active"]
+		}
+		status(sub, "wrong", 401)
+		if status(sub, web.StatusToken, 200) != true || status("other", web.StatusToken, 200) != false {
+			t.Fatal("wrong session status")
+		}
+		// A grant created before website logout must also become unusable.
+		pending := webCode()
+		if err := store.RevokeSession(t.Context(), tokenHash(session)); err != nil {
+			t.Fatal(err)
+		}
+		exchange(pending, verifier, 400)
+		if status(sub, web.StatusToken, 200) != false {
+			t.Fatal("website logout left the session active")
+		}
+	})
 }
