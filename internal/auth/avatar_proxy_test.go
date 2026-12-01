@@ -181,7 +181,7 @@ func TestAvatarProxyKeepsAccountWithoutAvatarOnInitialsFallback(t *testing.T) {
 	}
 }
 
-func TestAvatarProxyURLIsUsedInDesktopJWT(t *testing.T) {
+func TestDesktopJWTCanReadAvatarThroughUserInfo(t *testing.T) {
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "image/jpeg")
 		_, _ = w.Write([]byte("jpeg"))
@@ -200,13 +200,42 @@ func TestAvatarProxyURLIsUsedInDesktopJWT(t *testing.T) {
 	}
 	var body struct {
 		AccessToken string `json:"accessToken"`
+		User        User   `json:"user"`
 	}
 	if err := json.NewDecoder(recorder.Body).Decode(&body); err != nil {
 		t.Fatalf("decode token response: %v", err)
 	}
+	user := server.storeUserForAvatarTest(t)
+	if body.User.AvatarURL != server.avatarProxy.publicURL(user) {
+		t.Fatalf("token response avatar = %q", body.User.AvatarURL)
+	}
 	claims := decodeTestJWTClaims(t, body.AccessToken)
-	expected := server.avatarProxy.publicURL(server.storeUserForAvatarTest(t))
-	if claims["picture"] != expected {
-		t.Fatalf("JWT picture = %#v, want %q", claims["picture"], expected)
+	for _, key := range []string{"email", "name", "picture"} {
+		if _, present := claims[key]; present {
+			t.Errorf("desktop JWT contains profile claim %q", key)
+		}
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/api/userinfo", nil)
+	request.Header.Set("Authorization", "Bearer "+body.AccessToken)
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("userinfo status = %d body = %s", recorder.Code, recorder.Body.String())
+	}
+	var profile map[string]string
+	if err := json.NewDecoder(recorder.Body).Decode(&profile); err != nil {
+		t.Fatal(err)
+	}
+	if profile["email"] != user.Email || profile["name"] != user.DisplayName || profile["picture"] != server.avatarProxy.publicURLAt(user, userInfoAvatarPath) {
+		t.Fatalf("unexpected userinfo profile: %#v", profile)
+	}
+
+	request = httptest.NewRequest(http.MethodGet, profile["picture"], nil)
+	request.Header.Set("Authorization", "Bearer "+body.AccessToken)
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK || recorder.Body.String() != "jpeg" {
+		t.Fatalf("userinfo avatar status = %d body = %s", recorder.Code, recorder.Body.String())
 	}
 }

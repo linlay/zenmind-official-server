@@ -778,8 +778,6 @@ func (s *Server) desktopSsoToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Login required.")
 		return
 	}
-	tokenUser := user
-	tokenUser.AvatarURL = s.avatarProxy.publicURL(user)
 	startedAt, err := s.store.FindSessionStartedAt(r.Context(), tokenHash(sessionToken), s.now().UTC())
 	if errors.Is(err, ErrNotFound) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Login required.")
@@ -794,7 +792,7 @@ func (s *Server) desktopSsoToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "sso_subject_unavailable", "Unable to resolve the account's token subject.")
 		return
 	}
-	jwtToken, err := s.desktopJWTSigner.issue(tokenUser, subject, s.now(), startedAt)
+	jwtToken, err := s.desktopJWTSigner.issue(user.Role, subject, s.now(), startedAt)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "sso_jwt_not_configured", "Desktop SSO JWT signer is not configured.")
 		return
@@ -986,15 +984,20 @@ func (s *Server) marketProxy(w http.ResponseWriter, r *http.Request) {
 		if isUnsafeMethod(r.Method) && !s.requireCSRF(w, r) {
 			return
 		}
-		tokenUser := user
-		tokenUser.AvatarURL = s.avatarProxy.publicURL(user)
 		subject, err := s.jwtSubject(r.Context(), user.ID)
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, "sso_subject_unavailable", "Unable to resolve the account's token subject.")
 			return
 		}
 		jwtToken, signErr := s.desktopJWTSigner.issueWithPolicy(
-			tokenUser,
+			identityClaims{
+				Role: user.Role,
+				marketJWTProfile: &marketJWTProfile{
+					Email:   user.Email,
+					Name:    user.DisplayName,
+					Picture: s.avatarProxy.publicURL(user),
+				},
+			},
 			subject,
 			s.now(),
 			[]string{s.marketJWTAudience},

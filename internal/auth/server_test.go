@@ -245,8 +245,11 @@ func TestEmailCodeLoginPreservesProfileInMeAndSSO(t *testing.T) {
 				if err := json.Unmarshal(tokenRec.Body.Bytes(), &response); err != nil {
 					t.Fatal(err)
 				}
-				if response.User.DisplayName != tc.want || decodeTestJWTClaims(t, response.AccessToken)["name"] != tc.want {
+				if response.User.DisplayName != tc.want {
 					t.Fatal("SSO name differs from me")
+				}
+				if _, present := decodeTestJWTClaims(t, response.AccessToken)["name"]; present {
+					t.Fatal("desktop JWT contains the display name")
 				}
 			}
 		})
@@ -909,13 +912,13 @@ func TestDesktopSSOStartCreatesTicketAndBearerSession(t *testing.T) {
 		t.Fatalf("unexpected token response: %#v", tokenBody)
 	}
 	claims := decodeTestJWTClaims(t, accessToken)
-	if claims["iss"] != "https://official.example.test" || claims["sub"] != "user:2" || claims["email"] != "desktop.user@example.com" || claims["role"] != "user" {
+	if claims["iss"] != "https://official.example.test" || claims["sub"] != "user:2" || claims["role"] != "user" {
 		t.Fatalf("unexpected JWT claims: %#v", claims)
 	}
 	if claims["scope"] != desktopSsoScope {
 		t.Fatalf("unexpected JWT scope: %#v", claims["scope"])
 	}
-	for _, key := range []string{"auth_provider", "auth_sub", "sid", "user_id"} {
+	for _, key := range []string{"auth_provider", "auth_sub", "sid", "user_id", "email", "name", "picture"} {
 		if _, present := claims[key]; present {
 			t.Errorf("desktop JWT contains retired claim %q", key)
 		}
@@ -1196,15 +1199,16 @@ func TestDesktopSSOSessionCreatesSessionFromGoogleIDToken(t *testing.T) {
 	}
 	var tokenBody struct {
 		AccessToken string `json:"accessToken"`
+		User        User   `json:"user"`
 	}
 	if err := json.NewDecoder(tokenRec.Body).Decode(&tokenBody); err != nil {
 		t.Fatalf("decode token response: %v", err)
 	}
 	claims := decodeTestJWTClaims(t, tokenBody.AccessToken)
-	if claims["email"] != "desktop-user@example.com" {
-		t.Fatalf("unexpected Google desktop JWT email: %#v", claims["email"])
+	if tokenBody.User.Email != "desktop-user@example.com" {
+		t.Fatalf("unexpected Google desktop account email: %q", tokenBody.User.Email)
 	}
-	for _, key := range []string{"auth_provider", "auth_sub", "sid", "user_id"} {
+	for _, key := range []string{"auth_provider", "auth_sub", "sid", "user_id", "email", "name", "picture"} {
 		if _, present := claims[key]; present {
 			t.Errorf("desktop JWT contains retired claim %q", key)
 		}
@@ -1316,6 +1320,9 @@ func TestMarketProxyStripsSpoofedIdentityAndInjectsShortJWT(t *testing.T) {
 	claims := decodeTestJWTClaims(t, strings.TrimPrefix(authorization, "Bearer "))
 	if claims["sub"] != "user:1" {
 		t.Fatalf("unexpected gateway subject: %#v", claims["sub"])
+	}
+	if claims["email"] != user.Email || claims["name"] != user.DisplayName {
+		t.Fatal("Market gateway JWT lost its profile claims")
 	}
 	for _, key := range []string{"auth_provider", "auth_sub", "sid", "user_id"} {
 		if _, present := claims[key]; present {

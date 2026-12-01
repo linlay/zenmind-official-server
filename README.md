@@ -78,6 +78,8 @@ Desktop and Market gateway JWTs use `sub` as the stable account identifier. The 
 
 `GET /api/userinfo` accepts an official Bearer JWT with the `zenmind-services` audience and `profile` scope. It returns the token's `sub` and the current enabled account's `name`, `email`, and `picture`. UUID, `user:<id>`, and legacy numeric-string subjects resolve to the same account. Clients can use the same Bearer token to retrieve a proxied `picture` URL on the official site.
 
+General Desktop identity JWTs omit `email`, `name`, and `picture`. Consumers that need profile data can call `GET /api/userinfo` with the issued token. The Desktop token exchange response continues to include the separate `user` object. The short-lived Market gateway JWT retains its existing claims.
+
 For the UUID rollout, deploy the schema with legacy issuance still active. Run `/app/zenmind-subjectmap` in the deployed server's environment after the schema is ready. The command assigns missing UUIDs and writes a CSV containing only `public_sub` and `legacy_sub`. Store it as a private deployment artifact and use it to seed consumer account aliases. Market's existing IDs use the numeric part of `legacy_sub`. Coordinate the final export with the issuer cutover so every account that could have legacy consumer data is included. Verify account continuity in each consumer, then enable UUID issuance. Legacy-format tokens remain readable for their original lifetime.
 
 Optional values:

@@ -45,10 +45,14 @@ type identityJWTResult struct {
 	ExpiresAt time.Time
 }
 
+type marketJWTProfile struct {
+	Email   string `json:"email"`
+	Name    string `json:"name"`
+	Picture string `json:"picture,omitempty"`
+}
+
 type identityClaims struct {
-	Email              string `json:"email"`
-	Name               string `json:"name"`
-	Picture            string `json:"picture,omitempty"`
+	*marketJWTProfile
 	Role               string `json:"role"`
 	Scope              string `json:"scope"`
 	SessionStartedAtMS int64  `json:"session_started_at_ms,omitempty"`
@@ -134,12 +138,12 @@ func (s *identityJWTSigner) configured() bool {
 	return s != nil && s.err == nil && s.privateKey != nil && s.issuer != "" && len(s.audiences) > 0
 }
 
-func (s *identityJWTSigner) issue(user User, subject string, now time.Time, sessionStartedAt time.Time) (identityJWTResult, error) {
-	return s.issueWithPolicy(user, subject, now, s.audiences, desktopSsoScope, s.ttl, sessionStartedAt)
+func (s *identityJWTSigner) issue(role, subject string, now time.Time, sessionStartedAt time.Time) (identityJWTResult, error) {
+	return s.issueWithPolicy(identityClaims{Role: role}, subject, now, s.audiences, desktopSsoScope, s.ttl, sessionStartedAt)
 }
 
 func (s *identityJWTSigner) issueWithPolicy(
-	user User,
+	claims identityClaims,
 	subject string,
 	now time.Time,
 	audiences []string,
@@ -164,21 +168,15 @@ func (s *identityJWTSigner) issueWithPolicy(
 	if err != nil {
 		return identityJWTResult{}, err
 	}
-	claims := identityClaims{
-		Email:   user.Email,
-		Name:    user.DisplayName,
-		Picture: user.AvatarURL,
-		Role:    user.Role,
-		Scope:   scope,
-		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    s.issuer,
-			Subject:   subject,
-			Audience:  jwt.ClaimStrings(audiences),
-			ExpiresAt: jwt.NewNumericDate(expiresAt),
-			NotBefore: jwt.NewNumericDate(now.Add(-5 * time.Second)),
-			IssuedAt:  jwt.NewNumericDate(now),
-			ID:        jti,
-		},
+	claims.Scope = scope
+	claims.RegisteredClaims = jwt.RegisteredClaims{
+		Issuer:    s.issuer,
+		Subject:   subject,
+		Audience:  jwt.ClaimStrings(audiences),
+		ExpiresAt: jwt.NewNumericDate(expiresAt),
+		NotBefore: jwt.NewNumericDate(now.Add(-5 * time.Second)),
+		IssuedAt:  jwt.NewNumericDate(now),
+		ID:        jti,
 	}
 	if !sessionStartedAt.IsZero() {
 		claims.SessionStartedAtMS = sessionStartedAt.UnixMilli()
