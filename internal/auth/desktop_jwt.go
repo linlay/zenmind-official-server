@@ -53,9 +53,8 @@ type marketJWTProfile struct {
 
 type identityClaims struct {
 	*marketJWTProfile
-	Role               string `json:"role"`
-	Scope              string `json:"scope"`
-	SessionStartedAtMS int64  `json:"session_started_at_ms,omitempty"`
+	Role  string `json:"role"`
+	Scope string `json:"scope"`
 	jwt.RegisteredClaims
 }
 
@@ -138,8 +137,8 @@ func (s *identityJWTSigner) configured() bool {
 	return s != nil && s.err == nil && s.privateKey != nil && s.issuer != "" && len(s.audiences) > 0
 }
 
-func (s *identityJWTSigner) issue(role, subject string, now time.Time, sessionStartedAt time.Time) (identityJWTResult, error) {
-	return s.issueWithPolicy(identityClaims{Role: role}, subject, now, s.audiences, desktopSsoScope, s.ttl, sessionStartedAt)
+func (s *identityJWTSigner) issue(role, subject string, now time.Time) (identityJWTResult, error) {
+	return s.issueWithPolicy(identityClaims{Role: role}, subject, now, s.audiences, desktopSsoScope, s.ttl)
 }
 
 func (s *identityJWTSigner) issueWithPolicy(
@@ -149,7 +148,6 @@ func (s *identityJWTSigner) issueWithPolicy(
 	audiences []string,
 	scope string,
 	ttl time.Duration,
-	sessionStartedAt time.Time,
 ) (identityJWTResult, error) {
 	if s == nil || s.err != nil || s.privateKey == nil || s.issuer == "" {
 		if s != nil && s.err != nil && !errors.Is(s.err, errDesktopJWTNotConfigured) {
@@ -177,9 +175,6 @@ func (s *identityJWTSigner) issueWithPolicy(
 		NotBefore: jwt.NewNumericDate(now.Add(-5 * time.Second)),
 		IssuedAt:  jwt.NewNumericDate(now),
 		ID:        jti,
-	}
-	if !sessionStartedAt.IsZero() {
-		claims.SessionStartedAtMS = sessionStartedAt.UnixMilli()
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	token.Header["kid"] = s.keyID

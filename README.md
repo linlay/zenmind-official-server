@@ -217,4 +217,4 @@ Test and production feeds are isolated by their configured URLs/domains. Manifes
 
 ### Desktop login-session proof
 
-Desktop SSO JWTs include `session_started_at_ms`, the UTC creation time of the existing website login session in Unix milliseconds. Token renewal preserves this value; completing a new login creates a new session. Tunnel Hub uses the signed value to distinguish a new login after device removal from renewal of an old session. No session table migration is required. Roll out the website server before Tunnel Hub and Desktop.
+Desktop SSO JWTs omit the website login session creation time. Deploy the Tunnel Hub and update Desktop before removing the claim at issuance.

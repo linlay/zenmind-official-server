@@ -773,26 +773,12 @@ func (s *Server) desktopSsoToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "account_disabled", "This account is disabled.")
 		return
 	}
-	sessionToken, err := s.sessionToken(r)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Login required.")
-		return
-	}
-	startedAt, err := s.store.FindSessionStartedAt(r.Context(), tokenHash(sessionToken), s.now().UTC())
-	if errors.Is(err, ErrNotFound) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "Login required.")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "server_error", "Unable to read login session.")
-		return
-	}
 	subject, err := s.jwtSubject(r.Context(), user.ID)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "sso_subject_unavailable", "Unable to resolve the account's token subject.")
 		return
 	}
-	jwtToken, err := s.desktopJWTSigner.issue(user.Role, subject, s.now(), startedAt)
+	jwtToken, err := s.desktopJWTSigner.issue(user.Role, subject, s.now())
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "sso_jwt_not_configured", "Desktop SSO JWT signer is not configured.")
 		return
@@ -1003,7 +989,6 @@ func (s *Server) marketProxy(w http.ResponseWriter, r *http.Request) {
 			[]string{s.marketJWTAudience},
 			"market",
 			s.marketJWTTTL,
-			time.Time{},
 		)
 		if signErr != nil {
 			writeError(w, http.StatusServiceUnavailable, "market_not_configured", "Market proxy is not configured.")
