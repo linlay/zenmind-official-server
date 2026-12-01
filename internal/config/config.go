@@ -29,6 +29,7 @@ type Config struct {
 	GoogleSecret          string
 	GoogleRedirectURL     string
 	SSOBridgeToken        string
+	DesktopOIDCClientID   string
 	DesktopSSOProvider    string
 	DesktopSSOTicketTTL   time.Duration
 	SSOJWTPrivateKeyFile  string
@@ -73,6 +74,7 @@ func FromEnv() (Config, error) {
 		GoogleSecret:          os.Getenv("GOOGLE_CLIENT_SECRET"),
 		GoogleRedirectURL:     os.Getenv("GOOGLE_REDIRECT_URL"),
 		SSOBridgeToken:        os.Getenv("SSO_BRIDGE_TOKEN"),
+		DesktopOIDCClientID:   strings.TrimSpace(os.Getenv("DESKTOP_OIDC_CLIENT_ID")),
 		DesktopSSOProvider:    env("DESKTOP_SSO_PROVIDER", "first_party"),
 		DesktopSSOTicketTTL:   envDuration("DESKTOP_SSO_TICKET_TTL", 2*time.Minute),
 		SSOJWTPrivateKeyFile:  strings.TrimSpace(os.Getenv("SSO_JWT_PRIVATE_KEY_FILE")),

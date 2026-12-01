@@ -13,7 +13,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-const desktopSsoScope = "profile market tunnel kanban im"
+const desktopBusinessScope = "market tunnel kanban im"
+const desktopSsoScope = "profile " + desktopBusinessScope
 
 var errDesktopJWTNotConfigured = errors.New("desktop SSO JWT signer is not configured")
 
@@ -53,9 +54,9 @@ type marketJWTProfile struct {
 
 type identityClaims struct {
 	*marketJWTProfile
-	Role             string `json:"role"`
-	Scope            string `json:"scope"`
-	GatewaySessionID string `json:"sid,omitempty"`
+	Role             *string `json:"role,omitempty"`
+	Scope            string  `json:"scope"`
+	GatewaySessionID string  `json:"sid,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -139,7 +140,11 @@ func (s *identityJWTSigner) configured() bool {
 }
 
 func (s *identityJWTSigner) issue(role, subject string, now time.Time) (identityJWTResult, error) {
-	return s.issueWithPolicy(identityClaims{Role: role}, subject, now, s.audiences, desktopSsoScope, s.ttl)
+	claims := identityClaims{}
+	if role != "" && role != "user" {
+		claims.Role = &role
+	}
+	return s.issueWithPolicy(claims, subject, now, s.audiences, desktopSsoScope, s.ttl)
 }
 
 func (s *identityJWTSigner) issueWithPolicy(

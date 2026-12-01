@@ -17,12 +17,12 @@ type userInfoClaims struct {
 	jwt.RegisteredClaims
 }
 
-func (s *Server) requireUserInfoUser(w http.ResponseWriter, r *http.Request) (User, string, bool) {
+func (s *Server) requireUserInfoUser(w http.ResponseWriter, r *http.Request, avatar bool) (User, string, []string, bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	signer := s.desktopJWTSigner
 	if !signer.configured() {
 		writeError(w, http.StatusServiceUnavailable, "sso_jwt_not_configured", "Official sign-in is not configured.")
-		return User{}, "", false
+		return User{}, "", nil, false
 	}
 	var claims userInfoClaims
 	_, err := jwt.ParseWithClaims(bearerTokenFromRequest(r), &claims, func(token *jwt.Token) (any, error) {
@@ -45,12 +45,13 @@ func (s *Server) requireUserInfoUser(w http.ResponseWriter, r *http.Request) (Us
 	if err != nil || (!isPublicSubject && !validLegacySubject) {
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "A valid official identity token is required.")
-		return User{}, "", false
+		return User{}, "", nil, false
 	}
-	if !slices.Contains(strings.Fields(claims.Scope), "profile") {
+	scopes := strings.Fields(claims.Scope)
+	if !slices.Contains(scopes, "profile") && (avatar || !slices.Contains(scopes, "openid")) {
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="profile"`)
 		writeError(w, http.StatusForbidden, "insufficient_scope", "Profile scope required.")
-		return User{}, "", false
+		return User{}, "", nil, false
 	}
 	var user User
 	if isPublicSubject {
@@ -61,30 +62,33 @@ func (s *Server) requireUserInfoUser(w http.ResponseWriter, r *http.Request) (Us
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrDisabledUser):
 		writeError(w, http.StatusForbidden, "account_unavailable", "This account is unavailable.")
-		return User{}, "", false
+		return User{}, "", nil, false
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "server_error", "Unable to read account.")
-		return User{}, "", false
+		return User{}, "", nil, false
 	}
-	return user, claims.Subject, true
+	return user, claims.Subject, scopes, true
 }
 
 func (s *Server) userInfo(w http.ResponseWriter, r *http.Request) {
-	user, subject, ok := s.requireUserInfoUser(w, r)
+	user, subject, scopes, ok := s.requireUserInfoUser(w, r, false)
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"sub":     subject,
-		"name":    user.DisplayName,
-		"email":   user.Email,
-		"picture": s.avatarProxy.publicURLAt(user, userInfoAvatarPath),
-	})
+	profile := map[string]string{"sub": subject}
+	if slices.Contains(scopes, "profile") {
+		profile["name"] = user.DisplayName
+		profile["picture"] = s.avatarProxy.publicURLAt(user, userInfoAvatarPath)
+	}
+	if slices.Contains(scopes, "email") || !slices.Contains(scopes, "openid") {
+		profile["email"] = user.Email
+	}
+	writeJSON(w, http.StatusOK, profile)
 }
 
 func (s *Server) userInfoAvatar(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Authorization")
-	user, _, ok := s.requireUserInfoUser(w, r)
+	user, _, _, ok := s.requireUserInfoUser(w, r, true)
 	if ok {
 		s.avatarProxy.serve(w, r, user, r.PathValue("version"))
 	}

@@ -114,7 +114,11 @@ func TestDesktopIssueUsesStablePublicSubjectWhenEnabled(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		issued, _ := decodeTestJWTClaims(t, body.AccessToken)["sub"].(string)
+		claims := decodeTestJWTClaims(t, body.AccessToken)
+		issued, _ := claims["sub"].(string)
+		if claims["role"] != "admin" {
+			t.Fatalf("administrator JWT role = %#v", claims["role"])
+		}
 		if !validPublicSubject(issued) || (subject != "" && issued != subject) {
 			t.Fatalf("unstable or invalid public token subject %q", issued)
 		}

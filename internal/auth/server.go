@@ -34,6 +34,7 @@ type Server struct {
 	authSuccessURL     string
 	authFailureURL     string
 	ssoBridgeToken     string
+	desktopClientID    string
 	desktopSSOProvider string
 	desktopTicketTTL   time.Duration
 	desktopJWTSigner   *identityJWTSigner
@@ -61,6 +62,7 @@ type ServerOptions struct {
 	AuthSuccessURL     string
 	AuthFailureURL     string
 	SSOBridgeToken     string
+	DesktopClientID    string
 	DesktopSSOProvider string
 	DesktopTicketTTL   time.Duration
 	DesktopJWT         DesktopJWTConfig
@@ -120,6 +122,7 @@ func NewServer(store Store, opts ServerOptions) *Server {
 
 	return &Server{
 		store:              store,
+		desktopClientID:    opts.DesktopClientID,
 		cookieName:         cookieName,
 		cookieSecure:       opts.CookieSecure,
 		sessionTTL:         sessionTTL,
@@ -150,6 +153,11 @@ func NewServer(store Store, opts ServerOptions) *Server {
 
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/openid-configuration", s.desktopDiscovery)
+	mux.HandleFunc("GET /oauth2/authorize", s.desktopAuthorize)
+	mux.HandleFunc("POST /oauth2/token", s.desktopToken)
+	mux.HandleFunc("GET /oauth2/jwks", s.desktopJWKS)
+	mux.HandleFunc("POST /oauth2/revoke", s.desktopRevoke)
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/installers", s.installers)
 	mux.HandleFunc("GET /api/updates/{name}", s.desktopLatest)
@@ -165,11 +173,13 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/google/start", s.googleStart)
 	mux.HandleFunc("GET /api/auth/google/callback", s.googleCallback)
 	mux.HandleFunc("GET /api/v1/auth/google/callback", s.googleCallback)
-	mux.HandleFunc("GET /api/auth/google/desktop/start", s.googleDesktopStart)
-	mux.HandleFunc("GET /api/auth/desktop-sso/start", s.desktopSsoStart)
-	mux.HandleFunc("GET /api/auth/desktop-sso/continue", s.desktopSsoContinue)
-	mux.HandleFunc("POST /api/auth/desktop-sso/session", s.desktopSsoSession)
-	mux.HandleFunc("POST /api/auth/desktop-sso/token", s.desktopSsoToken)
+	if s.desktopClientID == "" {
+		mux.HandleFunc("GET /api/auth/google/desktop/start", s.googleDesktopStart)
+		mux.HandleFunc("GET /api/auth/desktop-sso/start", s.desktopSsoStart)
+		mux.HandleFunc("GET /api/auth/desktop-sso/continue", s.desktopSsoContinue)
+		mux.HandleFunc("POST /api/auth/desktop-sso/session", s.desktopSsoSession)
+		mux.HandleFunc("POST /api/auth/desktop-sso/token", s.desktopSsoToken)
+	}
 	mux.HandleFunc("GET /api/auth/sso/session", s.authentikSsoSession)
 	mux.HandleFunc("GET /api/auth/csrf", s.csrf)
 	mux.HandleFunc("GET /api/auth/me", s.me)
@@ -983,7 +993,7 @@ func (s *Server) marketProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		jwtToken, signErr := s.desktopJWTSigner.issueWithPolicy(
 			identityClaims{
-				Role: user.Role,
+				Role: &user.Role,
 				marketJWTProfile: &marketJWTProfile{
 					Email:   user.Email,
 					Name:    user.DisplayName,

@@ -75,6 +75,7 @@ func run() error {
 
 	app := auth.NewServer(store, auth.ServerOptions{
 		GatewayBrowser:    gatewayBrowser,
+		DesktopClientID:   cfg.DesktopOIDCClientID,
 		CookieName:        cfg.CookieName,
 		CookieSecure:      cfg.CookieSecure,
 		SessionTTL:        cfg.SessionTTL,

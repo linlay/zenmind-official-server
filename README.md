@@ -10,7 +10,7 @@ Go 1.26 backend for the ZenMind official site login flow.
 - Initial administrator bootstrap from environment variables
 - bcrypt password verification
 - 24-hour Secure, HttpOnly, SameSite=Lax, host-only cookie sessions
-- One-time Desktop tickets and 12-hour multi-service JWTs
+- Desktop authorization code with PKCE, rotating refresh tokens and multi-service JWTs
 - Same-origin Market gateway with 90-second Market-only JWTs
 - Temporary Authentik forward-auth bridge for rollback only
 
@@ -23,11 +23,8 @@ Go 1.26 backend for the ZenMind official site login flow.
 - `POST /api/auth/email-code/verify`
 - `GET /api/auth/google/start`
 - `GET /api/auth/google/callback`
-- `GET /api/auth/google/desktop/start`
-- `GET /api/auth/desktop-sso/start`
-- `GET /api/auth/desktop-sso/continue`
-- `POST /api/auth/desktop-sso/session`
-- `POST /api/auth/desktop-sso/token`
+- `GET /.well-known/openid-configuration` and `GET /oauth2/jwks`
+- `GET /oauth2/authorize`, `POST /oauth2/token` and `POST /oauth2/revoke`
 - `GET /api/auth/sso/session`
 - `GET /api/auth/csrf`
 - `GET /api/auth/me`
@@ -72,13 +69,15 @@ Required values:
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`
 - `SQLITE_DB_PATH` for the local SQLite site data store, defaulting to `/data/data.sqlite` in the container
 
+Desktop signs in through the system browser using authorization code and S256 PKCE. Compose registers the public client through `DESKTOP_OIDC_CLIENT_ID`. Enabling it retires the old Desktop ticket routes. Ship the website proxy, API and Desktop configuration together. Desktop requests `openid profile email` by default. The token endpoint returns a client-audience ID token and the existing resource-audience business JWT. The current website account and configured subject format are reused. Refresh credentials are rotated on use and stored as hashes in MySQL. Replay revokes the grant family. Desktop logout revokes that family and leaves the system browser session available.
+
 Consumers verify the RS256 signature with the official public PEM and check the issuer, expiration and shared audience. For a rolling migration, first append `zenmind-services` to the issuer’s existing audiences. After outstanding tokens expire and all consumers accept the shared audience, set the issuer to that single value.
 
 Desktop and Market gateway JWTs use `sub` as the stable account identifier. The default `SSO_JWT_SUBJECT_FORMAT=legacy` emits `user:<id>`. With `SSO_JWT_SUBJECT_FORMAT=uuid`, the issuer emits a random UUID v4 persisted for that account in `auth_user_subject`. Key rotation, profile changes, and new login sessions preserve the UUID.
 
 `GET /api/userinfo` accepts an official Bearer JWT with the `zenmind-services` audience and `profile` scope. It returns the token's `sub` and the current enabled account's `name`, `email`, and `picture`. UUID, `user:<id>`, and legacy numeric-string subjects resolve to the same account. Clients can use the same Bearer token to retrieve a proxied `picture` URL on the official site.
 
-General Desktop identity JWTs omit `email`, `name`, and `picture`. Consumers that need profile data can call `GET /api/userinfo` with the issued token. The Desktop token exchange response continues to include the separate `user` object. The short-lived Market gateway JWT retains its existing claims.
+General Desktop identity JWTs omit `email`, `name`, and `picture`. Consumers that need profile data can call `GET /api/userinfo` with the issued token. General identity JWTs also omit `role` for ordinary users. Consumers must treat an absent role as unprivileged. The native client reads profile data from UserInfo. The short-lived Market gateway JWT retains its existing claims.
 
 For the UUID rollout, deploy the schema with legacy issuance still active. Run `/app/zenmind-subjectmap` in the deployed server's environment after the schema is ready. The command assigns missing UUIDs and writes a CSV containing only `public_sub` and `legacy_sub`. Store it as a private deployment artifact and use it to seed consumer account aliases. Market's existing IDs use the numeric part of `legacy_sub`. Coordinate the final export with the issuer cutover so every account that could have legacy consumer data is included. Verify account continuity in each consumer, then enable UUID issuance. Legacy-format tokens remain readable for their original lifetime.
 

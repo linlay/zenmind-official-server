@@ -6,6 +6,8 @@ services:
     container_name: zenmind-official-server
     restart: unless-stopped
     user: "${SERVER_USER:-1000:1000}"
+    environment:
+      DESKTOP_OIDC_CLIENT_ID: "${DESKTOP_OIDC_CLIENT_ID:-zenmind-desktop}"
     env_file:
       - .env
     ports:
