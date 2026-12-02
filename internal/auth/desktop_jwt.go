@@ -54,6 +54,7 @@ type marketJWTProfile struct {
 
 type identityClaims struct {
 	*marketJWTProfile
+	BotID string  `json:"bot_id,omitempty"`
 	Role  *string `json:"role,omitempty"`
 	Scope string  `json:"scope"`
 	jwt.RegisteredClaims

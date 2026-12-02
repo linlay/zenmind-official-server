@@ -28,6 +28,7 @@ Go 1.26 backend for the ZenMind official site login flow.
 - `GET /api/auth/sso/session`
 - `GET /api/auth/csrf`
 - `GET /api/auth/me`
+- `POST /api/auth/bot-model-grant` for explicit Cloud Bot consent, with Bot-specific offline renewal and revocation (see [configuration](configs/README.md)).
 - `POST /api/auth/session-status` with a service credential for session-bound web clients
 - `GET /api/userinfo`
 - `GET /api/auth/avatar/{version}`

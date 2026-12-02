@@ -184,6 +184,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/csrf", s.csrf)
 	mux.HandleFunc("GET /api/auth/me", s.me)
 	mux.HandleFunc("GET /api/auth/avatar/{version}", s.avatar)
+	mux.HandleFunc("POST /api/auth/bot-model-grant/{action}", s.botOffline)
+	mux.HandleFunc("POST /api/auth/bot-model-grant", s.botModelGrant)
 	mux.HandleFunc("POST /api/auth/session-status", s.oidcSessionStatus)
 	mux.HandleFunc("GET /api/userinfo", s.userInfo)
 	mux.HandleFunc("GET /api/userinfo/avatar/{version}", s.userInfoAvatar)

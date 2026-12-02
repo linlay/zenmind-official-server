@@ -29,7 +29,7 @@ const webOIDCCodeSchema = `CREATE TABLE IF NOT EXISTS auth_oidc_web_code (
 ) ENGINE=InnoDB`
 
 type WebOIDCClient struct {
-	ClientID, RedirectURL, StatusToken string
+	ClientID, RedirectURL, StatusToken, ModelGrantToken string
 }
 
 func WebOIDCClientFromEnv(desktopClientID string) (*WebOIDCClient, error) {
@@ -42,7 +42,11 @@ func WebOIDCClientFromEnv(desktopClientID string) (*WebOIDCClient, error) {
 		redirectURL = os.Getenv("SSO_GATEWAY_REDIRECT_URL")
 		tokenFile = os.Getenv("SSO_GATEWAY_STATUS_TOKEN_FILE")
 	}
-	if clientID == "" && redirectURL == "" && tokenFile == "" {
+	return LoadWebOIDCClient(clientID, redirectURL, tokenFile, os.Getenv("OIDC_MODEL_GRANT_TOKEN_FILE"), desktopClientID)
+}
+
+func LoadWebOIDCClient(clientID, redirectURL, tokenFile, modelGrantFile, desktopClientID string) (*WebOIDCClient, error) {
+	if clientID == "" && redirectURL == "" && tokenFile == "" && modelGrantFile == "" {
 		return nil, nil
 	}
 	u, err := url.Parse(redirectURL)
@@ -51,22 +55,40 @@ func WebOIDCClientFromEnv(desktopClientID string) (*WebOIDCClient, error) {
 		u.Path == "" || clientID == desktopClientID || strings.TrimSpace(clientID) != clientID || clientID == "" || len(clientID) > 256 || tokenFile == "" {
 		return nil, errors.New("web OIDC client requires a client ID, exact HTTPS or loopback callback, and a status token file")
 	}
+	status, err := readOIDCServiceToken(tokenFile)
+	if err != nil {
+		return nil, fmt.Errorf("session status credential: %w", err)
+	}
+	client := &WebOIDCClient{ClientID: clientID, RedirectURL: redirectURL, StatusToken: status}
+	if modelGrantFile != "" {
+		client.ModelGrantToken, err = readOIDCServiceToken(modelGrantFile)
+		if err != nil {
+			return nil, fmt.Errorf("model grant credential: %w", err)
+		}
+		if client.ModelGrantToken == status {
+			return nil, errors.New("model grant and session status credentials must be distinct")
+		}
+	}
+	return client, nil
+}
+
+func readOIDCServiceToken(tokenFile string) (string, error) {
 	raw, err := os.ReadFile(tokenFile)
 	if err != nil {
-		return nil, fmt.Errorf("read session status token: %w", err)
+		return "", err
 	}
 	for len(raw) > 0 && (raw[len(raw)-1] == '\n' || raw[len(raw)-1] == '\r') {
 		raw = raw[:len(raw)-1]
 	}
 	if len(raw) < 32 || len(raw) > 4096 {
-		return nil, errors.New("session status token must contain 32 to 4096 visible ASCII characters")
+		return "", errors.New("service credential must contain 32 to 4096 visible ASCII characters")
 	}
 	for _, b := range raw {
 		if b < 33 || b > 126 {
-			return nil, errors.New("session status token must contain 32 to 4096 visible ASCII characters")
+			return "", errors.New("service credential must contain 32 to 4096 visible ASCII characters")
 		}
 	}
-	return &WebOIDCClient{ClientID: clientID, RedirectURL: redirectURL, StatusToken: string(raw)}, nil
+	return string(raw), nil
 }
 
 type webOIDCGrant struct{ Session, Nonce string }
