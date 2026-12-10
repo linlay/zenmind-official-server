@@ -37,7 +37,7 @@ func TestDesktopOIDCMySQLLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	const client = "native-client"
-	web := &WebOIDCClient{ClientID: "web-client", RedirectURL: "https://web.example.test/login/callback", StatusToken: "fixture-service-token", ModelGrantToken: "fixture-model-service-token"}
+	web := &WebOIDCClient{ClientID: "web-client", RedirectURL: "https://web.example.test/login/callback", StatusToken: "fixture-service-token"}
 	server := NewServer(store, ServerOptions{DesktopClientID: client, WebOIDCClient: web, DesktopJWT: testDesktopJWTConfig(t)})
 	handler := server.Routes()
 	session, _, expiry, err := server.createSession(httptest.NewRequest("GET", "/", nil), user.ID)
@@ -193,38 +193,6 @@ func TestDesktopOIDCMySQLLifecycle(t *testing.T) {
 			t.Fatal("web login accepted model scope")
 		}
 		params.Set("scope", "openid")
-		const bot = "f9be00af-121f-4b16-9782-a80b8c1c43ab"
-		grant := func(owner, serviceToken string, status int) map[string]any {
-			t.Helper()
-			input, _ := json.Marshal(map[string]string{"sid": tokenHash(session), "sub": owner, "bot_id": bot})
-			req := httptest.NewRequest("POST", "/api/auth/bot-model-grant", strings.NewReader(string(input)))
-			req.Header.Set("Authorization", "Bearer "+serviceToken)
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
-			return body(rec, status)
-		}
-		grant(sub, web.StatusToken, 401)
-		grant(sub, result["access_token"].(string), 401)
-		grant("other", web.ModelGrantToken, 403)
-		issued := grant(sub, web.ModelGrantToken, 200)
-		verified, err := jwt.Parse(issued["access_token"].(string),
-			func(*jwt.Token) (any, error) { return &server.desktopJWTSigner.privateKey.PublicKey, nil },
-			jwt.WithIssuer(server.desktopJWTSigner.issuer), jwt.WithAudience("zenmind-services"),
-			jwt.WithValidMethods([]string{"RS256"}), jwt.WithExpirationRequired(),
-		)
-		if err != nil {
-			t.Fatal("invalid model access signature or claims")
-		}
-		model := verified.Claims.(jwt.MapClaims)
-		issuedAt, _ := model.GetIssuedAt()
-		expiresAt, _ := model.GetExpirationTime()
-		if issuedAt == nil || expiresAt == nil || expiresAt.Sub(issuedAt.Time) != 5*time.Minute {
-			t.Fatal("unexpected model access token lifetime")
-		}
-		modelAud, _ := model.GetAudience()
-		if !slices.Equal(modelAud, []string{"zenmind-services"}) || model["scope"] != "models:invoke" || model["sub"] != sub || model["bot_id"] != bot || model["jti"] == nil || issued["refresh_token"] != nil || issued["id_token"] != nil {
-			t.Fatal("unexpected model grant")
-		}
 		status := func(subject, credential string, expected int) any {
 			input, _ := json.Marshal(map[string]string{"sid": tokenHash(session), "sub": subject})
 			req := httptest.NewRequest("POST", "/api/auth/session-status", strings.NewReader(string(input)))
@@ -237,12 +205,11 @@ func TestDesktopOIDCMySQLLifecycle(t *testing.T) {
 		if status(sub, web.StatusToken, 200) != true || status("other", web.StatusToken, 200) != false {
 			t.Fatal("wrong session status")
 		}
-		// A grant created before website logout must also become unusable.
+		// Website logout invalidates pending login codes.
 		pending := webCode()
 		if err := store.RevokeSession(t.Context(), tokenHash(session)); err != nil {
 			t.Fatal(err)
 		}
-		grant(sub, web.ModelGrantToken, 403)
 		exchange(pending, verifier, 400)
 		if status(sub, web.StatusToken, 200) != false {
 			t.Fatal("website logout left the session active")

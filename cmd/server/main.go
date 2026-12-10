@@ -73,8 +73,17 @@ func run() error {
 		return err
 	}
 
+	botModelToken, err := auth.LoadBotModelToken(cfg.BotModelTokenFile)
+	if err != nil {
+		return err
+	}
+	if botModelToken != "" && webOIDCClient != nil && botModelToken == webOIDCClient.StatusToken {
+		return errors.New("Bot model and session status credentials must be distinct")
+	}
+
 	app := auth.NewServer(store, auth.ServerOptions{
 		WebOIDCClient:     webOIDCClient,
+		BotModelToken:     botModelToken,
 		DesktopClientID:   cfg.DesktopOIDCClientID,
 		CookieName:        cfg.CookieName,
 		CookieSecure:      cfg.CookieSecure,

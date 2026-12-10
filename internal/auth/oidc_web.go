@@ -29,7 +29,7 @@ const webOIDCCodeSchema = `CREATE TABLE IF NOT EXISTS auth_oidc_web_code (
 ) ENGINE=InnoDB`
 
 type WebOIDCClient struct {
-	ClientID, RedirectURL, StatusToken, ModelGrantToken string
+	ClientID, RedirectURL, StatusToken string
 }
 
 func WebOIDCClientFromEnv(desktopClientID string) (*WebOIDCClient, error) {
@@ -42,11 +42,11 @@ func WebOIDCClientFromEnv(desktopClientID string) (*WebOIDCClient, error) {
 		redirectURL = os.Getenv("SSO_GATEWAY_REDIRECT_URL")
 		tokenFile = os.Getenv("SSO_GATEWAY_STATUS_TOKEN_FILE")
 	}
-	return LoadWebOIDCClient(clientID, redirectURL, tokenFile, os.Getenv("OIDC_MODEL_GRANT_TOKEN_FILE"), desktopClientID)
+	return LoadWebOIDCClient(clientID, redirectURL, tokenFile, desktopClientID)
 }
 
-func LoadWebOIDCClient(clientID, redirectURL, tokenFile, modelGrantFile, desktopClientID string) (*WebOIDCClient, error) {
-	if clientID == "" && redirectURL == "" && tokenFile == "" && modelGrantFile == "" {
+func LoadWebOIDCClient(clientID, redirectURL, tokenFile, desktopClientID string) (*WebOIDCClient, error) {
+	if clientID == "" && redirectURL == "" && tokenFile == "" {
 		return nil, nil
 	}
 	u, err := url.Parse(redirectURL)
@@ -59,17 +59,7 @@ func LoadWebOIDCClient(clientID, redirectURL, tokenFile, modelGrantFile, desktop
 	if err != nil {
 		return nil, fmt.Errorf("session status credential: %w", err)
 	}
-	client := &WebOIDCClient{ClientID: clientID, RedirectURL: redirectURL, StatusToken: status}
-	if modelGrantFile != "" {
-		client.ModelGrantToken, err = readOIDCServiceToken(modelGrantFile)
-		if err != nil {
-			return nil, fmt.Errorf("model grant credential: %w", err)
-		}
-		if client.ModelGrantToken == status {
-			return nil, errors.New("model grant and session status credentials must be distinct")
-		}
-	}
-	return client, nil
+	return &WebOIDCClient{ClientID: clientID, RedirectURL: redirectURL, StatusToken: status}, nil
 }
 
 func readOIDCServiceToken(tokenFile string) (string, error) {

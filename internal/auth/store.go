@@ -195,7 +195,7 @@ func (s *MySQLStore) EnsureSchema(ctx context.Context) error {
 			KEY IDX_AUTH_SESSION_USER_EXPIRES (USER_ID_, EXPIRES_AT_),
 			CONSTRAINT FK_AUTH_SESSION_USER FOREIGN KEY (USER_ID_) REFERENCES auth_user (ID_) ON DELETE CASCADE
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
-		webOIDCCodeSchema, botOfflineSchema,
+		webOIDCCodeSchema,
 		desktopGrantSchema, desktopRefreshSchema,
 		`CREATE TABLE IF NOT EXISTS auth_oauth_request (
 			ID_ BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
