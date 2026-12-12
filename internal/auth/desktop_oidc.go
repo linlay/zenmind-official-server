@@ -144,7 +144,7 @@ func (s *Server) oidcAuthorize(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) saveDesktopGrant(r *http.Request, hash string, userID int64, nonce, scope string, now time.Time) error {
-	grants, ok := s.store.(desktopGrantStore)
+	grants, ok := s.store.(oidcGrantStore)
 	if !ok {
 		return errors.New("desktop grant store unavailable")
 	}
@@ -152,7 +152,7 @@ func (s *Server) saveDesktopGrant(r *http.Request, hash string, userID int64, no
 	if err != nil {
 		return err
 	}
-	return grants.createDesktopGrant(r.Context(), hash, desktopGrant{UserID: userID, Subject: subject, Nonce: nonce, Scope: scope}, now, now.Add(s.desktopTicketTTL))
+	return grants.createOIDCGrant(r.Context(), hash, oidcGrant{UserID: userID, Subject: subject, Nonce: nonce, Scope: scope}, now, now.Add(s.desktopTicketTTL))
 }
 
 func (s *Server) oidcClientForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
@@ -185,6 +185,7 @@ func (s *Server) oidcToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := form.Get("client_id")
+	web := s.isWebClient(client)
 	var hash string
 	refresh := false
 	switch form.Get("grant_type") {
@@ -194,26 +195,18 @@ func (s *Server) oidcToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		hash = oidcCodeHash(form.Get("code"), client, form.Get("redirect_uri"), pkceChallenge(form.Get("code_verifier")))
-		if s.isWebClient(client) {
-			s.redeemWebOIDCCode(w, r, hash)
-			return
-		}
 	case "refresh_token":
-		if s.isWebClient(client) {
-			oauthError(w, 400, "unauthorized_client")
-			return
-		}
 		refresh = true
 		if !oauthCodeValue.MatchString(form.Get("refresh_token")) {
 			oauthError(w, 400, "invalid_grant")
 			return
 		}
-		hash = tokenHash(s.desktopClientID + "\x00" + form.Get("refresh_token"))
+		hash = tokenHash(client + "\x00" + form.Get("refresh_token"))
 	default:
 		oauthError(w, 400, "unsupported_grant_type")
 		return
 	}
-	st, ok := s.store.(desktopGrantStore)
+	st, ok := s.store.(oidcGrantStore)
 	if !ok {
 		oauthError(w, 503, "temporarily_unavailable")
 		return
@@ -223,15 +216,20 @@ func (s *Server) oidcToken(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 503, "temporarily_unavailable")
 		return
 	}
-	nextHash := tokenHash(s.desktopClientID + "\x00" + next)
+	nextHash := tokenHash(client + "\x00" + next)
 	now := s.now().UTC()
+	if web && !refresh {
+		err = s.prepareWebOIDCGrant(r, st, hash, now)
+	}
 	var response map[string]any
-	err = st.rotateDesktopGrant(r.Context(), hash, refresh, nextHash, now, now.Add(s.sessionTTL), func(grant desktopGrant, role string) error {
-		var issueErr error
-		response, issueErr = s.desktopTokenResponse(grant, role, next, !refresh, now)
-		return issueErr
-	})
-	if errors.Is(err, ErrNotFound) {
+	if err == nil {
+		err = st.rotateOIDCGrant(r.Context(), hash, refresh, web, nextHash, now, now.Add(s.sessionTTL), func(grant oidcGrant, role string) error {
+			var issueErr error
+			response, issueErr = s.oidcTokenResponse(client, grant, role, next, refresh, now)
+			return issueErr
+		})
+	}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrDisabledUser) {
 		oauthError(w, http.StatusBadRequest, "invalid_grant")
 		return
 	}
@@ -242,33 +240,40 @@ func (s *Server) oidcToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-func (s *Server) desktopTokenResponse(grant desktopGrant, role, refresh string, includeID bool, now time.Time) (map[string]any, error) {
+func (s *Server) oidcTokenResponse(client string, grant oidcGrant, role, nextRefresh string, refreshing bool, now time.Time) (map[string]any, error) {
 	signer := s.desktopJWTSigner
-	// The registered first-party client receives the existing business permissions.
-	// Only requested OIDC profile claims are exposed by UserInfo.
-	scope := grant.Scope + " " + desktopBusinessScope
+	idTTL, accessTTL := s.desktopIDTokenTTL, signer.ttl
+	audiences := signer.audiences
+	scope := grant.Scope
 	claims := identityClaims{}
-	if role != "" && role != "user" {
-		claims.Role = &role
+	if s.isWebClient(client) {
+		idTTL, accessTTL = s.webIDTokenTTL, 5*time.Minute
+		audiences = []string{signer.issuer + "/api/userinfo"}
+	} else {
+		scope += " " + desktopBusinessScope
+		if role != "" && role != "user" {
+			claims.Role = &role
+		}
 	}
-	access, err := signer.issueWithPolicy(claims, grant.Subject, now, signer.audiences, scope, signer.ttl)
+	access, err := signer.issueWithPolicy(claims, grant.Subject, now, audiences, scope, accessTTL)
 	if err != nil {
 		return nil, err
 	}
-	response := map[string]any{"access_token": access.Token, "token_type": "Bearer", "expires_in": int64(access.ExpiresAt.Sub(now) / time.Second), "refresh_token": refresh, "scope": scope}
-	if includeID {
-		raw, err := s.signIDToken(s.desktopClientID, grant.Subject, grant.Nonce, "", now)
-		if err != nil {
-			return nil, err
-		}
-		response["id_token"] = raw
+	nonce := grant.Nonce
+	if refreshing {
+		nonce = ""
 	}
-	return response, nil
+	id, err := s.signIDToken(client, grant.Subject, nonce, grant.SessionHash, now, idTTL)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"id_token": id, "access_token": access.Token, "token_type": "Bearer", "expires_in": int64(access.ExpiresAt.Sub(now) / time.Second), "refresh_token": nextRefresh, "scope": scope}, nil
 }
 
-func (s *Server) signIDToken(client, sub, nonce, sid string, now time.Time) (string, error) {
+func (s *Server) signIDToken(client, sub, nonce, sid string, now time.Time, ttl time.Duration) (string, error) {
 	signer := s.desktopJWTSigner
-	claims := jwt.MapClaims{"iss": signer.issuer, "sub": sub, "aud": client, "iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix()}
+	iat := now.Unix()
+	claims := jwt.MapClaims{"iss": signer.issuer, "sub": sub, "aud": client, "iat": iat, "exp": iat + int64(ttl/time.Second)}
 	if nonce != "" {
 		claims["nonce"] = nonce
 	}
@@ -285,12 +290,12 @@ func (s *Server) oidcRevoke(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	st, ok := s.store.(desktopGrantStore)
+	st, ok := s.store.(oidcGrantStore)
 	if !ok {
 		oauthError(w, 503, "temporarily_unavailable")
 		return
 	}
-	if err := st.revokeDesktopRefresh(r.Context(), tokenHash(form.Get("client_id")+"\x00"+form.Get("token"))); err != nil {
+	if err := st.revokeOIDCRefresh(r.Context(), tokenHash(form.Get("client_id")+"\x00"+form.Get("token"))); err != nil {
 		oauthError(w, 503, "temporarily_unavailable")
 		return
 	}

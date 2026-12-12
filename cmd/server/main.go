@@ -27,6 +27,22 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	oidc, err := config.OIDCClientsFromEnv()
+	if err != nil {
+		return err
+	}
+	webOIDCClient, err := auth.LoadWebOIDCClient(oidc.Web.ClientID, oidc.Web.RedirectURL, oidc.Web.StatusTokenFile, oidc.DesktopClientID)
+	if err != nil {
+		return err
+	}
+
+	botModelToken, err := auth.LoadBotModelToken(cfg.BotModelTokenFile)
+	if err != nil {
+		return err
+	}
+	if botModelToken != "" && webOIDCClient != nil && botModelToken == webOIDCClient.StatusToken {
+		return errors.New("Bot model and session status credentials must be distinct")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -68,23 +84,12 @@ func run() error {
 	}
 	defer updateFiles.Close()
 
-	webOIDCClient, err := auth.WebOIDCClientFromEnv(cfg.DesktopOIDCClientID)
-	if err != nil {
-		return err
-	}
-
-	botModelToken, err := auth.LoadBotModelToken(cfg.BotModelTokenFile)
-	if err != nil {
-		return err
-	}
-	if botModelToken != "" && webOIDCClient != nil && botModelToken == webOIDCClient.StatusToken {
-		return errors.New("Bot model and session status credentials must be distinct")
-	}
-
 	app := auth.NewServer(store, auth.ServerOptions{
 		WebOIDCClient:     webOIDCClient,
 		BotModelToken:     botModelToken,
-		DesktopClientID:   cfg.DesktopOIDCClientID,
+		DesktopClientID:   oidc.DesktopClientID,
+		DesktopIDTokenTTL: oidc.DesktopIDTokenTTL,
+		WebIDTokenTTL:     oidc.Web.IDTokenTTL,
 		CookieName:        cfg.CookieName,
 		CookieSecure:      cfg.CookieSecure,
 		SessionTTL:        cfg.SessionTTL,

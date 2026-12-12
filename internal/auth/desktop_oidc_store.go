@@ -16,6 +16,7 @@ const desktopGrantSchema = `CREATE TABLE IF NOT EXISTS auth_desktop_grant (
 	NONCE_ VARCHAR(255) NOT NULL,
 	SCOPE_ VARCHAR(64) NOT NULL,
 	CURRENT_REFRESH_ CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+	SESSION_HASH_ CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
 	EXPIRES_AT_ DATETIME(3) NOT NULL,
 	INDEX IDX_DESKTOP_GRANT_EXPIRY (EXPIRES_AT_)
 ) ENGINE=InnoDB`
@@ -25,27 +26,27 @@ const desktopRefreshSchema = `CREATE TABLE IF NOT EXISTS auth_desktop_refresh (
 	FOREIGN KEY (GRANT_HASH_) REFERENCES auth_desktop_grant(GRANT_HASH_) ON DELETE CASCADE
 ) ENGINE=InnoDB`
 
-type desktopGrant struct {
-	UserID                int64
-	Subject, Nonce, Scope string
+type oidcGrant struct {
+	UserID                             int64
+	Subject, Nonce, Scope, SessionHash string
 }
 
-type desktopGrantStore interface {
-	createDesktopGrant(context.Context, string, desktopGrant, time.Time, time.Time) error
-	rotateDesktopGrant(context.Context, string, bool, string, time.Time, time.Time, func(desktopGrant, string) error) error
-	revokeDesktopRefresh(context.Context, string) error
+type oidcGrantStore interface {
+	createOIDCGrant(context.Context, string, oidcGrant, time.Time, time.Time) error
+	rotateOIDCGrant(ctx context.Context, hash string, refresh, web bool, next string, now, expires time.Time, issue func(oidcGrant, string) error) error
+	revokeOIDCRefresh(context.Context, string) error
 }
 
-func (s *MySQLStore) createDesktopGrant(ctx context.Context, hash string, grant desktopGrant, now, expires time.Time) error {
+func (s *MySQLStore) createOIDCGrant(ctx context.Context, hash string, grant oidcGrant, now, expires time.Time) error {
 	if _, err := s.db.ExecContext(ctx, "DELETE FROM auth_desktop_grant WHERE EXPIRES_AT_ <= ? LIMIT 128", now); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "INSERT INTO auth_desktop_grant (GRANT_HASH_, USER_ID_, SUBJECT_, NONCE_, SCOPE_, EXPIRES_AT_) VALUES (?,?,?,?,?,?)", hash, grant.UserID, grant.Subject, grant.Nonce, grant.Scope, expires)
+	_, err := s.db.ExecContext(ctx, "INSERT INTO auth_desktop_grant (GRANT_HASH_, USER_ID_, SUBJECT_, NONCE_, SCOPE_, SESSION_HASH_, EXPIRES_AT_) VALUES (?,?,?,?,?,?,?)", hash, grant.UserID, grant.Subject, grant.Nonce, grant.Scope, grant.SessionHash, expires)
 	return err
 }
 
-func (s *MySQLStore) rotateDesktopGrant(ctx context.Context, hash string, refresh bool, next string, now, expires time.Time, issue func(desktopGrant, string) error) error {
-	var grant desktopGrant
+func (s *MySQLStore) rotateOIDCGrant(ctx context.Context, hash string, refresh, web bool, next string, now, expires time.Time, issue func(oidcGrant, string) error) error {
+	var grant oidcGrant
 	key := hash
 	if refresh {
 		err := s.db.QueryRowContext(ctx, "SELECT GRANT_HASH_ FROM auth_desktop_refresh WHERE TOKEN_HASH_ = ?", hash).Scan(&key)
@@ -63,15 +64,30 @@ func (s *MySQLStore) rotateDesktopGrant(ctx context.Context, hash string, refres
 	defer tx.Rollback()
 	var current, role string
 	var enabled bool
-	err = tx.QueryRowContext(ctx, "SELECT g.USER_ID_, g.SUBJECT_, g.NONCE_, g.SCOPE_, g.CURRENT_REFRESH_, u.ROLE_, u.ENABLED_ FROM auth_desktop_grant g JOIN auth_user u ON u.ID_ = g.USER_ID_ WHERE g.GRANT_HASH_ = ? AND g.EXPIRES_AT_ > ? FOR UPDATE", key, now).Scan(&grant.UserID, &grant.Subject, &grant.Nonce, &grant.Scope, &current, &role, &enabled)
+	err = tx.QueryRowContext(ctx, `SELECT g.USER_ID_, g.SUBJECT_, g.NONCE_, g.SCOPE_, g.SESSION_HASH_, g.CURRENT_REFRESH_, u.ROLE_, u.ENABLED_
+		FROM auth_desktop_grant g JOIN auth_user u ON u.ID_ = g.USER_ID_
+		WHERE g.GRANT_HASH_ = ? AND g.EXPIRES_AT_ > ? FOR UPDATE`, key, now).Scan(&grant.UserID, &grant.Subject, &grant.Nonce, &grant.Scope, &grant.SessionHash, &current, &role, &enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if !enabled || (!refresh && current != "") || (refresh && current != hash) {
-		// A disabled account or replay invalidates the entire family.
+	if web != (grant.SessionHash != "") {
+		return ErrNotFound
+	}
+	sessionActive := true
+	if web {
+		// Hold the website session row through rotation so logout and refresh serialize.
+		var active int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM auth_session WHERE TOKEN_HASH_ = ? AND USER_ID_ = ? AND EXPIRES_AT_ > ? FOR UPDATE`, grant.SessionHash, grant.UserID, now).Scan(&active)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		sessionActive = err == nil
+	}
+	if !enabled || !sessionActive || (!refresh && current != "") || (refresh && current != hash) {
+		// A disabled account, ended web session or replay invalidates the entire family.
 		if _, err = tx.ExecContext(ctx, "DELETE FROM auth_desktop_grant WHERE GRANT_HASH_ = ?", key); err != nil {
 			return err
 		}
@@ -92,7 +108,7 @@ func (s *MySQLStore) rotateDesktopGrant(ctx context.Context, hash string, refres
 	return tx.Commit()
 }
 
-func (s *MySQLStore) revokeDesktopRefresh(ctx context.Context, hash string) error {
+func (s *MySQLStore) revokeOIDCRefresh(ctx context.Context, hash string) error {
 	_, err := s.db.ExecContext(ctx, "DELETE FROM auth_desktop_grant WHERE GRANT_HASH_ = (SELECT GRANT_HASH_ FROM auth_desktop_refresh WHERE TOKEN_HASH_ = ?)", hash)
 	return err
 }

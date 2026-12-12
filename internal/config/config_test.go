@@ -5,6 +5,30 @@ import (
 	"time"
 )
 
+func TestOIDCClientsFromEnvLoadsIDTokenLifetimes(t *testing.T) {
+	t.Setenv("OIDC_CLIENT_CONFIG_DIR", "")
+	t.Setenv("SSO_JWT_TTL", "12h")
+	for _, tc := range []struct {
+		name, desktopEnv, webEnv string
+		desktop, web             time.Duration
+	}{
+		{name: "defaults", desktop: 24 * time.Hour, web: 36 * time.Hour},
+		{name: "overrides", desktopEnv: "6h", webEnv: "8h", desktop: 6 * time.Hour, web: 8 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DESKTOP_OIDC_ID_TOKEN_TTL", tc.desktopEnv)
+			t.Setenv("WEB_OIDC_ID_TOKEN_TTL", tc.webEnv)
+			cfg, err := OIDCClientsFromEnv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.DesktopIDTokenTTL != tc.desktop || cfg.Web.IDTokenTTL != tc.web {
+				t.Fatalf("unexpected lifetimes: desktop ID %s, web ID %s", cfg.DesktopIDTokenTTL, cfg.Web.IDTokenTTL)
+			}
+		})
+	}
+}
+
 func TestFromEnvLoadsAvatarProxyConfiguration(t *testing.T) {
 	t.Setenv("DATABASE_URL", "database")
 	t.Setenv("INIT_ADMIN_EMAIL", "admin@example.com")

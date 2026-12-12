@@ -1,0 +1,6 @@
+enabled: false
+client_id: zenmind-gateway
+id_token_ttl: 36h
+redirect_uri: https://bot.zeroer.net/auth/oidc/callback
+# Optional, dedicated to interactive Bot model grants.
+session_status_token_file: ../../secrets/gateway-session-status.key

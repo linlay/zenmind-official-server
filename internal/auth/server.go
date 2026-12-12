@@ -35,6 +35,8 @@ type Server struct {
 	authFailureURL     string
 	ssoBridgeToken     string
 	desktopClientID    string
+	desktopIDTokenTTL  time.Duration
+	webIDTokenTTL      time.Duration
 	desktopSSOProvider string
 	desktopTicketTTL   time.Duration
 	desktopJWTSigner   *identityJWTSigner
@@ -64,6 +66,8 @@ type ServerOptions struct {
 	AuthFailureURL     string
 	SSOBridgeToken     string
 	DesktopClientID    string
+	DesktopIDTokenTTL  time.Duration
+	WebIDTokenTTL      time.Duration
 	DesktopSSOProvider string
 	DesktopTicketTTL   time.Duration
 	DesktopJWT         DesktopJWTConfig
@@ -88,6 +92,14 @@ func NewServer(store Store, opts ServerOptions) *Server {
 	sessionTTL := opts.SessionTTL
 	if sessionTTL <= 0 {
 		sessionTTL = 24 * time.Hour
+	}
+	desktopIDTokenTTL := opts.DesktopIDTokenTTL
+	if desktopIDTokenTTL < time.Second {
+		desktopIDTokenTTL = 24 * time.Hour
+	}
+	webIDTokenTTL := opts.WebIDTokenTTL
+	if webIDTokenTTL < time.Second {
+		webIDTokenTTL = 36 * time.Hour
 	}
 	desktopTicketTTL := opts.DesktopTicketTTL
 	if desktopTicketTTL <= 0 {
@@ -125,6 +137,8 @@ func NewServer(store Store, opts ServerOptions) *Server {
 	return &Server{
 		store:              store,
 		desktopClientID:    opts.DesktopClientID,
+		desktopIDTokenTTL:  desktopIDTokenTTL,
+		webIDTokenTTL:      webIDTokenTTL,
 		cookieName:         cookieName,
 		cookieSecure:       opts.CookieSecure,
 		sessionTTL:         sessionTTL,

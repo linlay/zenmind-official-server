@@ -48,7 +48,7 @@ cp .env.example .env
 Configuration and runtime files are split by responsibility:
 
 - `.env` is the main local and deployment configuration entrypoint; it is not committed.
-- `configs/` stores file-based configuration referenced by `.env`, such as PEM files.
+- `configs/` stores OIDC client registrations and deployment-provided key files.
 - `data/` stores runtime data only, such as the SQLite site data store and WAL files.
 
 Required values:
@@ -61,7 +61,7 @@ Required values:
 - `DESKTOP_SSO_PROVIDER`, defaulting to `first_party`
 - `DESKTOP_SSO_TICKET_TTL`, defaulting to `2m`
 - `SSO_JWT_PRIVATE_KEY_FILE` or `SSO_JWT_PRIVATE_KEY_PEM`, plus explicit `SSO_JWT_ISSUER`, for Desktop and Market gateway JWT signing. The default file path is `/configs/secrets/zenmind-sso-jwt-private.pem` in the container.
-- `SSO_JWT_AUDIENCES`, defaulting to `zenmind-services`; `SSO_JWT_TTL`, defaulting to `12h`; `SSO_JWT_KEY_ID`, defaulting to `default`
+- `SSO_JWT_AUDIENCES` defaults to `zenmind-services`. `SSO_JWT_TTL` sets the Desktop business JWT lifetime and defaults to `12h`. `SSO_JWT_KEY_ID` defaults to `default`.
 - `MARKET_SERVER_URL`, `MARKET_JWT_AUDIENCE=market`, and `MARKET_JWT_TTL=90s`
 - `TRUSTED_PROXY_CIDRS`, restricted to the deployment Docker network such as `172.20.0.0/16`
 - `AUTH_SUCCESS_URL`, `AUTH_FAILURE_URL`
@@ -71,9 +71,15 @@ Required values:
 - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`
 - `SQLITE_DB_PATH` for the local SQLite site data store, defaulting to `/data/data.sqlite` in the container
 
-Desktop signs in through the system browser using authorization code and S256 PKCE. Compose registers the public client through `DESKTOP_OIDC_CLIENT_ID`. Enabling it retires the old Desktop ticket routes. Ship the website proxy, API and Desktop configuration together. Desktop requests `openid profile email` by default. The token endpoint returns a client-audience ID token and the existing resource-audience business JWT. The current website account and configured subject format are reused. Refresh credentials are rotated on use and stored as hashes in MySQL. Replay revokes the grant family. Desktop logout revokes that family and leaves the system browser session available.
+### OIDC client registration
 
-To register a web application alongside Desktop, set `WEB_OIDC_CLIENT_ID`, `WEB_OIDC_REDIRECT_URI` (an exact HTTPS callback), and `OIDC_SESSION_STATUS_TOKEN_FILE` (a service credential shared with the relying party). Both clients use the published authorization, token and JWKS endpoints. The web application requests `openid` with S256 PKCE, state and nonce. Its ID token carries the web client audience, the existing account subject and a website session ID. Its access token permits a subject-only UserInfo lookup. The optional discovery field `session_status_endpoint` advertises the service-authenticated JSON endpoint that accepts `sub` and `sid` and returns `active` for that website session.
+Set `OIDC_CLIENT_CONFIG_DIR=/configs/oidc/clients` to load client IDs and ID token lifetimes from the [client YAML files](configs/README.md#oidc-clients). The Desktop default is `24h` and the Bot Gateway web default is `36h`. The web client also defines its exact callback and session status token file in YAML. Restart the server to apply configuration changes to newly issued ID tokens.
+
+Existing deployments can leave `OIDC_CLIENT_CONFIG_DIR` unset and continue using `DESKTOP_OIDC_CLIENT_ID`, `DESKTOP_OIDC_ID_TOKEN_TTL`, `WEB_OIDC_CLIENT_ID`, `WEB_OIDC_ID_TOKEN_TTL`, `WEB_OIDC_REDIRECT_URI`, and `OIDC_SESSION_STATUS_TOKEN_FILE`.
+
+Desktop signs in through the system browser using authorization code and S256 PKCE. Registering the Desktop client retires the old Desktop ticket routes. Ship the website proxy, API and Desktop configuration together. Desktop requests `openid profile email` by default. The token endpoint returns a client-audience ID token, the resource-audience business JWT, and a refresh token on both authorization-code exchange and refresh. The current website account and configured subject format are reused. Refresh credentials are stored as hashes in MySQL, scoped to the client ID, and rotated on use using `SESSION_TTL`. Replay revokes the grant family. Desktop logout revokes that family and leaves the system browser session available.
+
+Both clients use the published authorization, token and JWKS endpoints. The web application requests `openid` with S256 PKCE, state and nonce. Its ID token carries the web client audience, the existing account subject and a website session ID. Its five-minute access token permits a subject-only UserInfo lookup. The web application receives a refresh token on authorization-code exchange and replaces it with the new one after each successful `grant_type=refresh_token` request. Web refresh requires the original website session to remain active. The optional discovery field `session_status_endpoint` advertises the service-authenticated JSON endpoint that accepts `sub` and `sid` and returns `active` for that website session.
 
 Consumers verify the RS256 signature with the official public PEM and check the issuer, expiration and shared audience. For a rolling migration, first append `zenmind-services` to the issuer’s existing audiences. After outstanding tokens expire and all consumers accept the shared audience, set the issuer to that single value.
 

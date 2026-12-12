@@ -262,10 +262,15 @@ func (s *MySQLStore) EnsureSchema(ctx context.Context) error {
 			return err
 		}
 	}
-	if _, err := s.db.ExecContext(ctx, `ALTER TABLE auth_session ADD COLUMN CSRF_TOKEN_ VARCHAR(64) NOT NULL DEFAULT '' AFTER TOKEN_HASH_`); err != nil {
-		var mysqlErr *mysqlDriver.MySQLError
-		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1060 {
-			return err
+	for _, migration := range []string{
+		`ALTER TABLE auth_session ADD COLUMN CSRF_TOKEN_ VARCHAR(64) NOT NULL DEFAULT '' AFTER TOKEN_HASH_`,
+		`ALTER TABLE auth_desktop_grant ADD COLUMN SESSION_HASH_ CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT ''`,
+	} {
+		if _, err := s.db.ExecContext(ctx, migration); err != nil {
+			var mysqlErr *mysqlDriver.MySQLError
+			if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1060 {
+				return err
+			}
 		}
 	}
 	return nil

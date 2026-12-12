@@ -32,19 +32,6 @@ type WebOIDCClient struct {
 	ClientID, RedirectURL, StatusToken string
 }
 
-func WebOIDCClientFromEnv(desktopClientID string) (*WebOIDCClient, error) {
-	clientID := os.Getenv("WEB_OIDC_CLIENT_ID")
-	redirectURL := os.Getenv("WEB_OIDC_REDIRECT_URI")
-	tokenFile := os.Getenv("OIDC_SESSION_STATUS_TOKEN_FILE")
-	if clientID == "" && redirectURL == "" && tokenFile == "" {
-		// Accept the earlier deployment settings as a complete registration.
-		clientID = os.Getenv("SSO_GATEWAY_CLIENT_ID")
-		redirectURL = os.Getenv("SSO_GATEWAY_REDIRECT_URL")
-		tokenFile = os.Getenv("SSO_GATEWAY_STATUS_TOKEN_FILE")
-	}
-	return LoadWebOIDCClient(clientID, redirectURL, tokenFile, desktopClientID)
-}
-
 func LoadWebOIDCClient(clientID, redirectURL, tokenFile, desktopClientID string) (*WebOIDCClient, error) {
 	if clientID == "" && redirectURL == "" && tokenFile == "" {
 		return nil, nil
@@ -168,42 +155,23 @@ func (s *Server) saveWebGrant(r *http.Request, hash, nonce string, now time.Time
 	return codes.saveWebOIDCCode(r.Context(), hash, webOIDCGrant{Session: tokenHash(cookie), Nonce: nonce}, now, now.Add(s.desktopTicketTTL))
 }
 
-func (s *Server) redeemWebOIDCCode(w http.ResponseWriter, r *http.Request, hash string) {
+func (s *Server) prepareWebOIDCGrant(r *http.Request, grants oidcGrantStore, hash string, now time.Time) error {
 	codes, ok := s.store.(webOIDCCodeStore)
 	if !ok {
-		oauthError(w, 503, "temporarily_unavailable")
-		return
+		return errors.New("web OIDC code store unavailable")
 	}
-	now := s.now().UTC()
-	grant, err := codes.consumeWebOIDCCode(r.Context(), hash, now)
-	var user User
-	if err == nil {
-		user, err = s.store.FindUserBySession(r.Context(), grant.Session, now)
-	}
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrDisabledUser) {
-		oauthError(w, 400, "invalid_grant")
-		return
-	}
+	ctx := r.Context()
+	code, err := codes.consumeWebOIDCCode(ctx, hash, now)
 	if err != nil {
-		oauthError(w, 503, "temporarily_unavailable")
-		return
+		return err
 	}
-	sub, err := s.jwtSubject(r.Context(), user.ID)
+	user, err := s.store.FindUserBySession(ctx, code.Session, now)
 	if err != nil {
-		oauthError(w, 503, "temporarily_unavailable")
-		return
+		return err
 	}
-	id, err := s.signIDToken(s.webOIDCClient.ClientID, sub, grant.Nonce, grant.Session, now)
+	sub, err := s.jwtSubject(ctx, user.ID)
 	if err != nil {
-		oauthError(w, 503, "temporarily_unavailable")
-		return
+		return err
 	}
-	const ttl = 5 * time.Minute
-	signer := s.desktopJWTSigner
-	access, err := signer.issueWithPolicy(identityClaims{}, sub, now, []string{signer.issuer + "/api/userinfo"}, "openid", ttl)
-	if err != nil {
-		oauthError(w, 503, "temporarily_unavailable")
-		return
-	}
-	writeJSON(w, 200, map[string]any{"id_token": id, "access_token": access.Token, "token_type": "Bearer", "expires_in": int(ttl.Seconds()), "scope": "openid"})
+	return grants.createOIDCGrant(ctx, hash, oidcGrant{UserID: user.ID, Subject: sub, Nonce: code.Nonce, Scope: "openid", SessionHash: code.Session}, now, now.Add(s.desktopTicketTTL))
 }
