@@ -195,8 +195,8 @@ func (s *Server) Routes() http.Handler {
 		mux.HandleFunc("GET /api/auth/desktop-sso/start", s.desktopSsoStart)
 		mux.HandleFunc("GET /api/auth/desktop-sso/continue", s.desktopSsoContinue)
 		mux.HandleFunc("POST /api/auth/desktop-sso/session", s.desktopSsoSession)
-		mux.HandleFunc("POST /api/auth/desktop-sso/token", s.desktopSsoToken)
 	}
+	mux.HandleFunc("POST /api/auth/desktop-sso/token", s.desktopSsoToken)
 	mux.HandleFunc("GET /api/auth/sso/session", s.authentikSsoSession)
 	mux.HandleFunc("GET /api/auth/csrf", s.csrf)
 	mux.HandleFunc("GET /api/auth/me", s.me)
