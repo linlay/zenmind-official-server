@@ -41,6 +41,7 @@ type Server struct {
 	desktopTicketTTL   time.Duration
 	desktopJWTSigner   *identityJWTSigner
 	webOIDCClient      *WebOIDCClient
+	localGateway       *WebOIDCClient
 	botModelToken      string
 	marketServerURL    string
 	marketProxyToken   string
@@ -72,6 +73,7 @@ type ServerOptions struct {
 	DesktopTicketTTL   time.Duration
 	DesktopJWT         DesktopJWTConfig
 	WebOIDCClient      *WebOIDCClient
+	LocalGateway       *WebOIDCClient
 	BotModelToken      string
 	MarketServerURL    string
 	MarketProxyToken   string
@@ -153,6 +155,7 @@ func NewServer(store Store, opts ServerOptions) *Server {
 		desktopTicketTTL:   desktopTicketTTL,
 		desktopJWTSigner:   newIdentityJWTSigner(opts.DesktopJWT),
 		webOIDCClient:      opts.WebOIDCClient,
+		localGateway:       opts.LocalGateway,
 		botModelToken:      opts.BotModelToken,
 		marketServerURL:    strings.TrimRight(strings.TrimSpace(opts.MarketServerURL), "/"),
 		marketProxyToken:   strings.TrimSpace(opts.MarketProxyToken),

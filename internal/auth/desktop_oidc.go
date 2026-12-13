@@ -17,7 +17,7 @@ import (
 func (s *Server) oidcProviderReady(w http.ResponseWriter) bool {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	if (s.desktopClientID == "" && s.webOIDCClient == nil) || !s.desktopJWTSigner.configured() {
+	if (s.desktopClientID == "" && s.webOIDCClient == nil && s.localGateway == nil) || !s.desktopJWTSigner.configured() {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 		return false
 	}
@@ -48,7 +48,7 @@ func (s *Server) oidcDiscovery(w http.ResponseWriter, _ *http.Request) {
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
 		"scopes_supported":                      []string{"openid", "profile", "email"},
 	}
-	if s.webOIDCClient != nil {
+	if s.webOIDCClient != nil || s.localGateway != nil {
 		metadata["session_status_endpoint"] = i + "/api/auth/session-status"
 	}
 	writeJSON(w, 200, metadata)
@@ -67,13 +67,22 @@ func oidcCodeHash(code, client, redirect, challenge string) string {
 	return tokenHash(strings.Join([]string{code, client, redirect, challenge}, "\x00"))
 }
 
+func (s *Server) webClient(id string) *WebOIDCClient {
+	for _, registration := range []*WebOIDCClient{s.webOIDCClient, s.localGateway} {
+		if registration != nil && id != "" && id == registration.ClientID {
+			return registration
+		}
+	}
+	return nil
+}
+
 func (s *Server) isWebClient(id string) bool {
-	return s.webOIDCClient != nil && id != "" && id == s.webOIDCClient.ClientID
+	return s.webClient(id) != nil
 }
 
 func (s *Server) registeredRedirect(client, redirect string) bool {
-	if s.isWebClient(client) {
-		return redirect == s.webOIDCClient.RedirectURL
+	if registration := s.webClient(client); registration != nil {
+		return redirect == registration.RedirectURL
 	}
 	return client != "" && client == s.desktopClientID && isAllowedDesktopCallbackURL(redirect)
 }
@@ -174,6 +183,10 @@ func (s *Server) oidcClientForm(w http.ResponseWriter, r *http.Request) (url.Val
 	client := r.PostForm.Get("client_id")
 	if client == "" || (client != s.desktopClientID && !s.isWebClient(client)) {
 		oauthError(w, 400, "invalid_client")
+		return nil, false
+	}
+	if s.localGateway != nil && client == s.localGateway.ClientID && !s.localGateway.acceptsCredential(bearerTokenFromRequest(r)) {
+		oauthError(w, http.StatusUnauthorized, "invalid_client")
 		return nil, false
 	}
 	return r.PostForm, true

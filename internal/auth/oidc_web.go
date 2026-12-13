@@ -49,6 +49,29 @@ func LoadWebOIDCClient(clientID, redirectURL, tokenFile, desktopClientID string)
 	return &WebOIDCClient{ClientID: clientID, RedirectURL: redirectURL, StatusToken: status}, nil
 }
 
+func LoadLocalGateway(file, desktopID string, primary *WebOIDCClient, modelToken string) (*WebOIDCClient, error) {
+	if file == "" {
+		return nil, nil
+	}
+	const id = "zenmind-gateway-local"
+	const callback = "http://127.0.0.1:18089/auth/oidc/callback"
+	if desktopID == id || (primary != nil && (primary.ClientID == id || primary.RedirectURL == callback)) {
+		return nil, errors.New("local gateway conflicts with an existing registration")
+	}
+	token, err := readOIDCServiceToken(file)
+	if err != nil {
+		return nil, err
+	}
+	if token == modelToken || (primary != nil && token == primary.StatusToken) {
+		return nil, errors.New("local gateway requires a distinct credential")
+	}
+	return &WebOIDCClient{ClientID: id, RedirectURL: callback, StatusToken: token}, nil
+}
+
+func (client *WebOIDCClient) acceptsCredential(token string) bool {
+	return client != nil && token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(client.StatusToken)) == 1
+}
+
 func readOIDCServiceToken(tokenFile string) (string, error) {
 	raw, err := os.ReadFile(tokenFile)
 	if err != nil {
@@ -108,13 +131,13 @@ func singleParam(values url.Values, key, expected string) bool {
 }
 
 func (s *Server) oidcSessionStatus(w http.ResponseWriter, r *http.Request) {
-	cfg := s.webOIDCClient
-	if cfg == nil {
+	if s.webOIDCClient == nil && s.localGateway == nil {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if subtle.ConstantTimeCompare([]byte(bearerTokenFromRequest(r)), []byte(cfg.StatusToken)) != 1 {
+	token := bearerTokenFromRequest(r)
+	if !s.webOIDCClient.acceptsCredential(token) && !s.localGateway.acceptsCredential(token) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Session status credential required.")
 		return
 	}

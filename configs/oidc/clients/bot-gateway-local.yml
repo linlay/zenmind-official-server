@@ -1,0 +1,2 @@
+enabled: false
+session_status_token_file: ../../secrets/gateway-local-session-status.key

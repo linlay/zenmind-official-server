@@ -31,6 +31,38 @@ type WebOIDCRegistration struct {
 	IDTokenTTL      time.Duration
 }
 
+func LocalGatewayTokenFile() (string, error) {
+	dir := strings.TrimSpace(os.Getenv("OIDC_CLIENT_CONFIG_DIR"))
+	if dir == "" {
+		if os.Getenv("LOCAL_GATEWAY_OIDC_ENABLED") != "true" {
+			return "", nil
+		}
+		path := strings.TrimSpace(os.Getenv("LOCAL_GATEWAY_STATUS_TOKEN_FILE"))
+		if !filepath.IsAbs(path) {
+			return "", errors.New("LOCAL_GATEWAY_STATUS_TOKEN_FILE requires an absolute path")
+		}
+		return path, nil
+	}
+	var local struct {
+		Enabled   bool   `yaml:"enabled"`
+		TokenFile string `yaml:"session_status_token_file"`
+	}
+	err := readOIDCClientFile(filepath.Join(dir, "bot-gateway-local.yml"), &local)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !local.Enabled) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(local.TokenFile) == "" {
+		return "", errors.New("local gateway requires a dedicated session_status_token_file")
+	}
+	if !filepath.IsAbs(local.TokenFile) {
+		return filepath.Join(dir, local.TokenFile), nil
+	}
+	return local.TokenFile, nil
+}
+
 func OIDCClientsFromEnv() (OIDCClients, error) {
 	if dir := strings.TrimSpace(os.Getenv("OIDC_CLIENT_CONFIG_DIR")); dir != "" {
 		return loadOIDCClients(dir)

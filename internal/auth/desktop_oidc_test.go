@@ -90,7 +90,13 @@ func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.
 	if err != nil {
 		t.Fatal(err)
 	}
+	localToken, err := randomToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := &WebOIDCClient{ClientID: "zenmind-gateway-local", RedirectURL: "http://127.0.0.1:18089/auth/oidc/callback", StatusToken: localToken}
 	server := NewServer(store, ServerOptions{
+		LocalGateway:      local,
 		DesktopClientID:   client,
 		DesktopIDTokenTTL: clients.DesktopIDTokenTTL,
 		WebOIDCClient:     web,
@@ -241,6 +247,28 @@ func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.
 	now = now.Add(10 * time.Minute)
 	redeem(t, code, verifier, 400)
 	now = now.Add(-10 * time.Minute)
+	t.Run("local web isolation", func(t *testing.T) {
+		params := url.Values{"client_id": {local.ClientID}, "redirect_uri": {local.RedirectURL}, "response_type": {"code"}, "scope": {"openid"},
+			"nonce": {"local-nonce"}, "state": {"local-state"}, "code_challenge_method": {"S256"}, "code_challenge": {pkceChallenge(verifier)}}
+		record := request("GET", "/oauth2/authorize?"+params.Encode(), nil, "", true)
+		location, err := url.Parse(record.Header().Get("Location"))
+		if err != nil || record.Code != 303 || location.Query().Get("code") == "" || !strings.HasPrefix(location.String(), local.RedirectURL+"?") {
+			t.Fatal("missing local callback")
+		}
+		form := url.Values{"grant_type": {"authorization_code"}, "code": {location.Query().Get("code")}, "code_verifier": {verifier}, "client_id": {web.ClientID}, "redirect_uri": {web.RedirectURL}}
+		body(t, request("POST", "/oauth2/token", form, "", false), 400)
+		form.Set("client_id", local.ClientID)
+		form.Set("redirect_uri", local.RedirectURL)
+		for _, wrong := range []string{"", web.StatusToken} {
+			body(t, request("POST", "/oauth2/token", form, wrong, false), 401)
+		}
+		result := body(t, request("POST", "/oauth2/token", form, localToken, false), 200)
+		claims := parse(t, credential(t, result, "id_token"), local.ClientID)
+		if claims["sid"] != tokenHash(session) || claims["nonce"] != "local-nonce" {
+			t.Fatal("wrong local identity binding")
+		}
+		refresh(t, web.ClientID, credential(t, result, "refresh_token"), 400)
+	})
 	t.Run("web client", func(t *testing.T) {
 		params := url.Values{"client_id": {web.ClientID}, "redirect_uri": {web.RedirectURL}, "response_type": {"code"}, "scope": {"openid"},
 			"nonce": {"web-nonce"}, "state": {"web-state"}, "code_challenge_method": {"S256"}, "code_challenge": {pkceChallenge(verifier)}}

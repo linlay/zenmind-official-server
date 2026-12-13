@@ -8,6 +8,10 @@ This directory stores file-based runtime configuration for the server.
 
 ## OIDC clients
 
+The local Web client is independent of `bot-gateway-web.yml`. To enable it, install a new random credential (32–4096 visible ASCII characters) in `configs/secrets/gateway-local-session-status.key` and the local Gateway's `session_status_token_file`. Set `enabled: true` in `oidc/clients/bot-gateway-local.yml` and restart the server. Without `OIDC_CLIENT_CONFIG_DIR`, set `LOCAL_GATEWAY_OIDC_ENABLED=true` and `LOCAL_GATEWAY_STATUS_TOKEN_FILE` to the absolute credential path instead. Set the switch to `false` and restart to disable local login and local status checks. Missing or invalid local configuration disables only the local client. Rotate its credential before re-enabling after revocation.
+
+Only `zenmind-gateway-local` with `http://127.0.0.1:18089/auth/oidc/callback` is accepted. Local requests to the token and revocation endpoints require the dedicated Bearer credential in addition to the normal flow. The local client shares the Web ID token lifetime, not the production status or model credentials. Existing signed tokens are not retroactively invalidated by the switch.
+
 Set `OIDC_CLIENT_CONFIG_DIR=/configs/oidc/clients` in the Compose environment, or set it to `configs/oidc/clients` when running from the repository root. The server loads these files at startup.
 
 | File | Fields |
