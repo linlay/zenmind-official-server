@@ -11,7 +11,8 @@ import (
 )
 
 type Mailer interface {
-	SendEmailCode(ctx context.Context, to, code string) error
+	SendPasswordChanged(context.Context, string) error
+	SendEmailCode(ctx context.Context, to, code, purpose string) error
 }
 
 type SMTPMailerConfig struct {
@@ -52,15 +53,25 @@ func NewSMTPMailer(cfg SMTPMailerConfig) Mailer {
 	}
 }
 
-func (m SMTPMailer) SendEmailCode(ctx context.Context, to, code string) error {
+func (m SMTPMailer) SendEmailCode(ctx context.Context, to, code, purpose string) error {
+	action := map[string]string{"register": "create your account", "set": "set your password", "reset": "reset your password"}[purpose]
+	if action == "" {
+		action = "sign in"
+	}
+	return m.send(ctx, to, "Your ZenMind verification code", fmt.Sprintf("Use %s to %s on ZenMind. This code expires in 10 minutes. Never share it. If you did not request it, ignore this email.", code, action))
+}
+
+func (m SMTPMailer) SendPasswordChanged(ctx context.Context, to string) error {
+	return m.send(ctx, to, "ZenMind password changed", "Your ZenMind password was just changed. If this was not you, reset it immediately on the ZenMind website.")
+}
+
+func (m SMTPMailer) send(ctx context.Context, to, subject, body string) error {
 	to = normalizeEmail(to)
 	if to == "" {
 		return fmt.Errorf("recipient email is empty")
 	}
 
 	addr := net.JoinHostPort(m.host, m.port)
-	subject := "Your ZenMind verification code"
-	body := fmt.Sprintf("Your ZenMind verification code is %s. It expires in 10 minutes.\n\nIf you did not request this code, you can ignore this email.\n", code)
 	message := strings.Join([]string{
 		"From: ZenMind <" + m.from + ">",
 		"To: " + to,
@@ -77,6 +88,9 @@ func (m SMTPMailer) SendEmailCode(ctx context.Context, to, code string) error {
 		return err
 	}
 	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		return err
+	}
 
 	client, err := smtp.NewClient(conn, m.host)
 	if err != nil {
@@ -114,6 +128,10 @@ func (m SMTPMailer) SendEmailCode(ctx context.Context, to, code string) error {
 
 type disabledMailer struct{}
 
-func (disabledMailer) SendEmailCode(context.Context, string, string) error {
+func (disabledMailer) SendEmailCode(context.Context, string, string, string) error {
 	return fmt.Errorf("email delivery is not configured")
+}
+
+func (disabledMailer) SendPasswordChanged(context.Context, string) error {
+	return fmt.Errorf("email not configured")
 }

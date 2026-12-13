@@ -313,10 +313,10 @@ func (s *memoryStore) ConsumeEmailCode(_ context.Context, email, codeHash string
 	email = normalizeEmail(email)
 	for i := len(s.codes) - 1; i >= 0; i-- {
 		code := s.codes[i]
-		if code.email != email || code.consumedAt != nil {
+		if code.email != email {
 			continue
 		}
-		if !code.expiresAt.After(now) || code.codeHash != codeHash {
+		if code.consumedAt != nil || !code.expiresAt.After(now) || code.codeHash != codeHash {
 			return ErrNotFound
 		}
 		consumedAt := now
@@ -461,4 +461,49 @@ func (s *memoryStore) RecordDownloadEvent(_ context.Context, event DownloadEvent
 	})
 	s.stats[event.InstallerKey]++
 	return nil
+}
+
+func (s *memoryStore) FindPasswordUser(_ context.Context, email string) (User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var found User
+	for _, u := range s.users {
+		if normalizeEmail(u.Email) != email {
+			continue
+		}
+		if found.ID != 0 || !u.Enabled || u.Role != "user" {
+			return User{}, errPasswordConflict
+		}
+		found = u
+	}
+	if found.ID == 0 {
+		return User{}, ErrNotFound
+	}
+	return found, nil
+}
+func (s *memoryStore) SavePassword(_ context.Context, u User, hash string) (User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u.ID == 0 {
+		if s.userIDByEmail(u.Email) != 0 {
+			return User{}, errPasswordConflict
+		}
+		u.ID = s.nextID
+		s.nextID++
+		u.Enabled = true
+		u.Role = "user"
+		u.AuthProvider = "email_code"
+		u.DisplayName = u.Email
+		s.email[u.Email] = u.ID
+	} else if s.users[u.ID].PasswordHash != u.PasswordHash {
+		return User{}, errPasswordConflict
+	}
+	u.PasswordHash = hash
+	s.users[u.ID] = u
+	for key, v := range s.sessions {
+		if v.userID == u.ID {
+			delete(s.sessions, key)
+		}
+	}
+	return u, nil
 }

@@ -89,6 +89,8 @@ type Store interface {
 	EnsureSchema(ctx context.Context) error
 	EnsureAdmin(ctx context.Context, email, passwordHash string) error
 	FindLocalUserByEmail(ctx context.Context, email string) (User, error)
+	FindPasswordUser(context.Context, string) (User, error)
+	SavePassword(context.Context, User, string) (User, error)
 	FindUserByID(ctx context.Context, userID int64) (User, error)
 	FindUserByPublicSubject(ctx context.Context, subject string) (User, error)
 	PublicSubjectForUser(ctx context.Context, userID int64) (string, error)
@@ -478,6 +480,14 @@ func (s *MySQLStore) upsertIdentityUser(
 	}
 	defer tx.Rollback()
 
+	user, err := upsertIdentityTx(ctx, tx, provider, subject, email, displayName, avatarURL, now)
+	if err != nil {
+		return User{}, err
+	}
+	return user, tx.Commit()
+}
+
+func upsertIdentityTx(ctx context.Context, tx *sql.Tx, provider, subject, email, displayName, avatarURL string, now time.Time) (User, error) {
 	var userID int64
 	row := tx.QueryRowContext(
 		ctx,
@@ -485,15 +495,11 @@ func (s *MySQLStore) upsertIdentityUser(
 		provider,
 		subject,
 	)
-	err = row.Scan(&userID)
+	err := row.Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
-		row = tx.QueryRowContext(
-			ctx,
-			`SELECT ID_ FROM auth_user WHERE EMAIL_ = ? ORDER BY (ROLE_ = 'admin') DESC, ID_ ASC LIMIT 1 FOR UPDATE`,
-			email,
-		)
-		err = row.Scan(&userID)
-		if errors.Is(err, sql.ErrNoRows) {
+		existing, lookupErr := passwordAccount(ctx, tx, email, true)
+		userID, err = existing.ID, lookupErr
+		if errors.Is(err, ErrNotFound) {
 			result, insertErr := tx.ExecContext(
 				ctx,
 				`INSERT INTO auth_user
@@ -534,6 +540,16 @@ func (s *MySQLStore) upsertIdentityUser(
 		return User{}, err
 	}
 
+	// Do not restore stale mailbox bindings or sign an administrator in
+	// through a public identity, even for previously linked accounts.
+	var role, currentEmail string
+	if err := tx.QueryRowContext(ctx, "SELECT ROLE_,EMAIL_ FROM auth_user WHERE ID_=? FOR UPDATE", userID).Scan(&role, &currentEmail); err != nil {
+		return User{}, err
+	}
+	if role != "user" || (provider == "email_code" && normalizeEmail(currentEmail) != email) {
+		return User{}, errPasswordConflict
+	}
+
 	if _, err := tx.ExecContext(
 		ctx,
 		updateIdentityUserProfileSQL,
@@ -569,9 +585,6 @@ func (s *MySQLStore) upsertIdentityUser(
 	if err != nil {
 		return User{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return User{}, err
-	}
 	return user, nil
 }
 
@@ -598,24 +611,25 @@ func (s *MySQLStore) ConsumeEmailCode(ctx context.Context, email, codeHash strin
 	}
 	defer tx.Rollback()
 
+	var consumed sql.NullTime
 	var challenge EmailCodeChallenge
 	row := tx.QueryRowContext(
 		ctx,
-		`SELECT ID_, EMAIL_, CODE_HASH_, EXPIRES_AT_
+		`SELECT ID_, EMAIL_, CODE_HASH_, EXPIRES_AT_, CONSUMED_AT_
 		 FROM auth_email_code
-		 WHERE EMAIL_ = ? AND CONSUMED_AT_ IS NULL
-		 ORDER BY CREATED_AT_ DESC
+		 WHERE EMAIL_ = ?
+		 ORDER BY CREATED_AT_ DESC, ID_ DESC
 		 LIMIT 1
 		 FOR UPDATE`,
 		email,
 	)
-	if err := row.Scan(&challenge.ID, &challenge.Email, &challenge.CodeHash, &challenge.ExpiresAt); err != nil {
+	if err := row.Scan(&challenge.ID, &challenge.Email, &challenge.CodeHash, &challenge.ExpiresAt, &consumed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		return err
 	}
-	if !challenge.ExpiresAt.After(now) || challenge.CodeHash != codeHash {
+	if consumed.Valid || !challenge.ExpiresAt.After(now) || challenge.CodeHash != codeHash {
 		return ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE auth_email_code SET CONSUMED_AT_ = ? WHERE ID_ = ?`, now, challenge.ID); err != nil {

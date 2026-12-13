@@ -8,7 +8,7 @@ Go 1.26 backend for the ZenMind official site login flow.
 - Google OIDC with server-side State, Nonce, and PKCE verification
 - Email verification-code login and verified-email identity linking
 - Initial administrator bootstrap from environment variables
-- bcrypt password verification
+- Argon2id for member passwords, bcrypt for existing local credentials
 - 24-hour Secure, HttpOnly, SameSite=Lax, host-only cookie sessions
 - Desktop authorization code with PKCE, rotating refresh tokens and multi-service JWTs
 - Same-origin Market gateway with 90-second Market-only JWTs
@@ -18,7 +18,10 @@ Go 1.26 backend for the ZenMind official site login flow.
 
 - `GET /api/health`
 - `GET /api/updates/desktop-latest.json`
-- `POST /api/auth/login`
+- `POST /api/auth/login` for local administrators
+- `POST /api/auth/password/login` with email and password
+- `POST /api/auth/password/register` or `/api/auth/password/reset` with email, password and code
+- `POST /api/auth/password/set` with email, password and code, or `/api/auth/password/change` with email, password and currentPassword. Both require a session and CSRF token.
 - `POST /api/auth/email-code/start`
 - `POST /api/auth/email-code/verify`
 - `GET /api/auth/google/start`
@@ -36,6 +39,12 @@ Go 1.26 backend for the ZenMind official site login flow.
 - `/api/market/*`
 - `GET /api/downloads/stats`
 - `POST /api/downloads/events`
+
+## Member passwords
+
+Use the existing credential table. No schema migration is needed. New passwords take 9–128 Unicode code points with at least two of uppercase letters, lowercase letters, decimal digits and punctuation (including ASCII symbols). Use the matching `purpose` on email-code/start (`register`, `set`, `reset` or the default `login`). Only the latest code for a mailbox is valid. Registration signs in immediately. Reset requires signing in again.
+
+The profile uses `user.hasPassword` from /api/auth/me. Password operations require a single enabled member account per normalized email. Resolve duplicate emails before rollout. Administrators must use local login. Password updates invalidate existing sessions, pending desktop SSO tickets and refresh grants. Already issued standalone access tokens may remain valid until expiry.
 
 ## Environment
 

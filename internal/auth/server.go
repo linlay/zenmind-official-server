@@ -185,6 +185,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/downloads/stats", s.downloadStats)
 	mux.HandleFunc("POST /api/downloads/events", s.downloadEvent)
 	mux.HandleFunc("POST /api/auth/login", s.login)
+	mux.HandleFunc("POST /api/auth/password/{operation}", s.password)
 	mux.HandleFunc("POST /api/auth/email-code/start", s.emailCodeStart)
 	mux.HandleFunc("POST /api/auth/email-code/verify", s.emailCodeVerify)
 	mux.HandleFunc("GET /api/auth/google/start", s.googleStart)
@@ -250,7 +251,8 @@ type loginRequest struct {
 }
 
 type emailCodeStartRequest struct {
-	Email string `json:"email"`
+	Purpose string `json:"purpose"`
+	Email   string `json:"email"`
 }
 
 type emailCodeVerifyRequest struct {
@@ -342,6 +344,12 @@ func (s *Server) emailCodeStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := normalizeEmail(req.Email)
+	switch req.Purpose {
+	case "", "login", "register", "reset", "set":
+	default:
+		writeError(w, 400, "invalid_purpose", "Invalid verification purpose.")
+		return
+	}
 	if !validEmail(email) {
 		writeError(w, http.StatusBadRequest, "invalid_email", "Please enter a valid email address.")
 		return
@@ -359,11 +367,11 @@ func (s *Server) emailCodeStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expiresAt := s.now().UTC().Add(10 * time.Minute)
-	if err := s.store.SaveEmailCode(r.Context(), email, emailCodeHash(email, code), expiresAt); err != nil {
+	if err := s.store.SaveEmailCode(r.Context(), email, purposeHash(email, code, req.Purpose), expiresAt); err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error", "Unable to save verification code.")
 		return
 	}
-	if err := s.mailer.SendEmailCode(r.Context(), email, code); err != nil {
+	if err := s.mailer.SendEmailCode(r.Context(), email, code, req.Purpose); err != nil {
 		writeError(w, http.StatusInternalServerError, "email_not_configured", "Unable to send verification email.")
 		return
 	}
@@ -897,7 +905,14 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "server_error", "Unable to read session.")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": s.publicUser(user)})
+	public := s.publicUser(user)
+	if user.Role == "user" {
+		account, err := s.store.FindPasswordUser(r.Context(), normalizeEmail(user.Email))
+		if err == nil && account.ID == user.ID {
+			public["hasPassword"] = account.PasswordHash != ""
+		}
+	}
+	writeJSON(w, 200, map[string]any{"user": public})
 }
 
 func (s *Server) avatar(w http.ResponseWriter, r *http.Request) {

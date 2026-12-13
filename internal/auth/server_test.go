@@ -1601,8 +1601,10 @@ func (failingInstallerCatalog) ListInstallers(context.Context) ([]release.Instal
 	return nil, context.DeadlineExceeded
 }
 
-func (m *fakeMailer) SendEmailCode(_ context.Context, to, code string) error {
+func (m *fakeMailer) SendEmailCode(_ context.Context, to, code, purpose string) error {
 	m.to = to
 	m.code = code
 	return nil
 }
+
+func (*fakeMailer) SendPasswordChanged(context.Context, string) error { return nil }
