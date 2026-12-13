@@ -46,6 +46,16 @@ Use the existing credential table. No schema migration is needed. New passwords 
 
 The profile uses `user.hasPassword` from /api/auth/me. Password operations require a single enabled member account per normalized email. Resolve duplicate emails before rollout. Administrators must use local login. Password updates invalidate existing sessions, pending desktop SSO tickets and refresh grants. Already issued standalone access tokens may remain valid until expiry.
 
+## Branding and compatibility
+
+Set `BRAND_NAME` in the deployment environment to change the email sender name, verification and password messages, startup log and avatar proxy User-Agent. Restart the process after changing environment variables (recreate the Compose container). Existing installations inherit defaults embedded from [brand.yaml](internal/config/brand.yaml) at build time. Overriding them via environment variables requires no rebuild.
+
+- Changing the display name leaves cookies, identity headers, token audiences, database names, service addresses and release paths unchanged.
+- Keep `COOKIE_NAME` stable for existing sessions. Coordinate changes to `SSO_HEADER_PREFIX` with nginx. Only the active prefix authenticates bridge requests. The Market proxy removes identity and bridge headers for both the original and active prefixes.
+- `SSO_JWT_AUDIENCES` sets Desktop audiences. With one audience, UserInfo and Bot use it as the shared service audience. With several, set `SSO_SERVICE_AUDIENCE` to one listed value, or include the original shared audience to retain the default. Market has its own audience. The Web OIDC UserInfo audience remains issuer + `/api/userinfo`.
+- SMTP requires explicit `SMTP_USERNAME` and `SMTP_PASSWORD`. The sender address defaults to the username. Set `SMTP_FROM` if they differ. Deployments relying on the former built-in email address must supply it before rollout.
+- Use `MYSQL_USER`, `MYSQL_DATABASE`, `MARKET_SERVER_URL`, and the release CLI's `SQLITE_DB_PATH` and `RELEASE_ROOT` for deployment overrides. Changing the database name also requires provisioning the matching database.
+
 ## Environment
 
 Copy `.env.example` and provide production values before deployment.
@@ -94,7 +104,7 @@ Consumers verify the RS256 signature with the official public PEM and check the 
 
 Desktop and Market gateway JWTs use `sub` as the stable account identifier. The default `SSO_JWT_SUBJECT_FORMAT=legacy` emits `user:<id>`. With `SSO_JWT_SUBJECT_FORMAT=uuid`, the issuer emits a random UUID v4 persisted for that account in `auth_user_subject`. Key rotation, profile changes, and new login sessions preserve the UUID.
 
-`GET /api/userinfo` accepts an official Bearer JWT with the `zenmind-services` audience and `profile` scope. It returns the token's `sub` and the current enabled account's `name`, `email`, and `picture`. UUID, `user:<id>`, and legacy numeric-string subjects resolve to the same account. Clients can use the same Bearer token to retrieve a proxied `picture` URL on the official site.
+`GET /api/userinfo` accepts an official Bearer JWT with the configured shared service audience and `profile` scope. It returns the token's `sub` and the current enabled account's `name`, `email`, and `picture`. UUID, `user:<id>`, and legacy numeric-string subjects resolve to the same account. Clients can use the same Bearer token to retrieve a proxied `picture` URL on the official site.
 
 General Desktop identity JWTs omit `email`, `name`, and `picture`. Consumers that need profile data can call `GET /api/userinfo` with the issued token. General identity JWTs also omit `role` for ordinary users. Consumers must treat an absent role as unprivileged. The native client reads profile data from UserInfo. The short-lived Market gateway JWT retains its existing claims.
 
@@ -115,7 +125,7 @@ The Google web client must register the exact callback configured by
 `GOOGLE_REDIRECT_URL`; production uses
 `https://www.zenmind.cc/api/auth/google/callback`.
 
-For Gmail delivery, set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USERNAME=linlay.zenmind@gmail.com`, `SMTP_FROM=linlay.zenmind@gmail.com`, and use a Google App Password as `SMTP_PASSWORD`. Do not use the normal Google account password.
+For Gmail delivery, set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USERNAME=sender@example.com`, `SMTP_FROM=sender@example.com`, and use a Google App Password as `SMTP_PASSWORD`. Do not use the normal Google account password.
 
 Compose only deploys the Go server. MySQL is expected to be provided separately; set `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, and `MYSQL_PASSWORD` to the provided database server. The schema initialization script lives in `deploy/mysql/init/01-auth.sql`.
 

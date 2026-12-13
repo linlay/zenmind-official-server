@@ -16,6 +16,10 @@ const (
 )
 
 type Config struct {
+	BrandName             string
+	SSOHeaderPrefix       string
+	LegacyHeaderPrefix    string
+	ServiceAudience       string
 	Addr                  string
 	DatabaseURL           string
 	InitAdminEmail        string
@@ -63,9 +67,13 @@ type Config struct {
 }
 
 func FromEnv() (Config, error) {
+	defaults, err := loadDefaults()
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
 		Addr:                  env("APP_ADDR", ":8080"),
-		CookieName:            env("COOKIE_NAME", "zenmind_session"),
+		CookieName:            env("COOKIE_NAME", defaults.CookieName),
 		CookieSecure:          envBool("COOKIE_SECURE", true),
 		SessionTTL:            envDuration("SESSION_TTL", 24*time.Hour),
 		TrustedProxyCIDRs:     csvEnv("TRUSTED_PROXY_CIDRS", "172.20.0.0/16"),
@@ -80,7 +88,7 @@ func FromEnv() (Config, error) {
 		SSOJWTPrivateKeyFile:  strings.TrimSpace(os.Getenv("SSO_JWT_PRIVATE_KEY_FILE")),
 		SSOJWTPrivateKeyPEM:   strings.TrimSpace(os.Getenv("SSO_JWT_PRIVATE_KEY_PEM")),
 		SSOJWTIssuer:          strings.TrimSpace(os.Getenv("SSO_JWT_ISSUER")),
-		SSOJWTAudiences:       csvEnv("SSO_JWT_AUDIENCES", "zenmind-services"),
+		SSOJWTAudiences:       csvEnv("SSO_JWT_AUDIENCES", defaults.ServiceAudience),
 		SSOJWTSubjectFormat:   env("SSO_JWT_SUBJECT_FORMAT", "legacy"),
 		SSOJWTKeyID:           env("SSO_JWT_KEY_ID", "default"),
 		SSOJWTTTL:             envDuration("SSO_JWT_TTL", 12*time.Hour),
@@ -98,15 +106,18 @@ func FromEnv() (Config, error) {
 		AvatarMaxBytes:        envInt64("AVATAR_MAX_BYTES", 1024*1024),
 		SMTPHost:              env("SMTP_HOST", "smtp.gmail.com"),
 		SMTPPort:              env("SMTP_PORT", "587"),
-		SMTPUsername:          env("SMTP_USERNAME", "linlay.zenmind@gmail.com"),
+		SMTPUsername:          os.Getenv("SMTP_USERNAME"),
 		SMTPPassword:          os.Getenv("SMTP_PASSWORD"),
-		SMTPFrom:              env("SMTP_FROM", "linlay.zenmind@gmail.com"),
-		MarketServerURL:       strings.TrimRight(env("MARKET_SERVER_URL", "http://zenmind-market-server:8088"), "/"),
+		SMTPFrom:              os.Getenv("SMTP_FROM"),
+		MarketServerURL:       strings.TrimRight(env("MARKET_SERVER_URL", defaults.MarketServerURL), "/"),
 		MarketProxyToken:      os.Getenv("MARKET_PROXY_TOKEN"),
 		SQLiteDBPath:          env(sqliteDBPathEnv, defaultSQLiteDBPath),
 		UpdatesDir:            env("UPDATES_DIR", "/data/updates"),
 	}
 
+	if err := cfg.configureBrand(defaults); err != nil {
+		return Config{}, err
+	}
 	if cfg.SSOJWTSubjectFormat != "legacy" && cfg.SSOJWTSubjectFormat != "uuid" {
 		return cfg, errors.New("SSO_JWT_SUBJECT_FORMAT must be legacy or uuid")
 	}
@@ -115,12 +126,12 @@ func FromEnv() (Config, error) {
 	if cfg.DatabaseURL == "" {
 		host := env("MYSQL_HOST", "mysql")
 		port := env("MYSQL_PORT", "3306")
-		user := env("MYSQL_USER", "zenmind")
+		user := env("MYSQL_USER", defaults.MySQLUser)
 		password := os.Getenv("MYSQL_PASSWORD")
 		if password == "" {
 			return cfg, errors.New("DATABASE_URL or MYSQL_PASSWORD is required")
 		}
-		database := env("MYSQL_DATABASE", "zenmind_website")
+		database := env("MYSQL_DATABASE", defaults.MySQLDatabase)
 		cfg.DatabaseURL = fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&charset=utf8mb4&collation=utf8mb4_unicode_ci", user, password, host, port, database)
 	}
 

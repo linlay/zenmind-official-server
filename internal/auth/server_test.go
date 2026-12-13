@@ -1278,12 +1278,14 @@ func TestMarketProxyStripsSpoofedIdentityAndInjectsShortJWT(t *testing.T) {
 	store.users[1] = user
 	store.mu.Unlock()
 	server := NewServer(store, ServerOptions{
-		CookieName:        "test_session",
-		SessionTTL:        time.Hour,
-		DesktopJWT:        testDesktopJWTConfig(t),
-		MarketServerURL:   market.URL,
-		MarketJWTAudience: "market",
-		MarketJWTTTL:      90 * time.Second,
+		CookieName:         "test_session",
+		SessionTTL:         time.Hour,
+		DesktopJWT:         testDesktopJWTConfig(t),
+		SSOHeaderPrefix:    "X-Example",
+		LegacyHeaderPrefix: "X-ZenMind",
+		MarketServerURL:    market.URL,
+		MarketJWTAudience:  "market",
+		MarketJWTTTL:       90 * time.Second,
 		AvatarProxy: AvatarProxyConfig{
 			Enabled:        true,
 			PublicOrigin:   "https://www.zenmind.cc",
@@ -1372,6 +1374,7 @@ func testHandlerWithDesktopJWT(t *testing.T, includeDesktopJWT bool) (http.Handl
 		AuthLoginURL:      "/login",
 		AuthSuccessURL:    "http://localhost:5173/login",
 		AuthFailureURL:    "http://localhost:5173/login",
+		SSOHeaderPrefix:   "X-ZenMind",
 		SSOBridgeToken:    "test-sso-bridge-token",
 	}
 	if includeDesktopJWT {
@@ -1397,6 +1400,7 @@ func testHandlerWithMailer(t *testing.T) (http.Handler, *memoryStore, *fakeMaile
 		AuthLoginURL:      "/login",
 		AuthSuccessURL:    "http://localhost:5173/login",
 		AuthFailureURL:    "http://localhost:5173/login",
+		SSOHeaderPrefix:   "X-ZenMind",
 		SSOBridgeToken:    "test-sso-bridge-token",
 		DesktopJWT:        testDesktopJWTConfig(t),
 		Mailer:            mailer,

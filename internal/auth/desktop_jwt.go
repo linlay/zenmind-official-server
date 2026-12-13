@@ -19,6 +19,7 @@ const desktopSsoScope = "profile " + desktopBusinessScope
 var errDesktopJWTNotConfigured = errors.New("desktop SSO JWT signer is not configured")
 
 type DesktopJWTConfig struct {
+	ServiceAudience  string
 	PrivateKeyFile   string
 	PrivateKeyPEM    string
 	Issuer           string
@@ -29,6 +30,7 @@ type DesktopJWTConfig struct {
 }
 
 type identityJWTSigner struct {
+	serviceAudience  string
 	privateKey       *rsa.PrivateKey
 	issuer           string
 	audiences        []string
@@ -66,11 +68,15 @@ func newIdentityJWTSigner(config DesktopJWTConfig) *identityJWTSigner {
 		ttl = 12 * time.Hour
 	}
 	signer := &identityJWTSigner{
+		serviceAudience:  config.ServiceAudience,
 		issuer:           strings.TrimSpace(config.Issuer),
 		audiences:        normalizeJWTAudiences(config.Audiences),
 		usePublicSubject: config.UsePublicSubject,
 		keyID:            strings.TrimSpace(config.KeyID),
 		ttl:              ttl,
+	}
+	if signer.serviceAudience == "" && len(signer.audiences) == 1 {
+		signer.serviceAudience = signer.audiences[0]
 	}
 	if signer.keyID == "" {
 		signer.keyID = "default"

@@ -36,6 +36,7 @@ var avatarContentTypeByExtension = map[string]string{
 }
 
 type AvatarProxyConfig struct {
+	UserAgent      string
 	Enabled        bool
 	PublicOrigin   string
 	AllowedOrigins []string
@@ -46,6 +47,7 @@ type AvatarProxyConfig struct {
 }
 
 type avatarProxy struct {
+	userAgent      string
 	configured     bool
 	enabled        bool
 	publicOrigin   string
@@ -82,6 +84,7 @@ func newAvatarProxy(config AvatarProxyConfig) *avatarProxy {
 		cacheDir = "/data/avatars"
 	}
 	return &avatarProxy{
+		userAgent:      config.UserAgent,
 		configured:     config.Enabled,
 		enabled:        config.Enabled && publicOrigin != "" && len(allowedOrigins) > 0,
 		publicOrigin:   publicOrigin,
@@ -179,7 +182,9 @@ func (p *avatarProxy) download(ctx context.Context, rawURL string) ([]byte, stri
 			return nil, "", err
 		}
 		req.Header.Set("Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif")
-		req.Header.Set("User-Agent", "ZenMind-Avatar-Proxy/1.0")
+		if p.userAgent != "" {
+			req.Header.Set("User-Agent", p.userAgent)
+		}
 		response, err := client.Do(req)
 		if err != nil {
 			return nil, "", err

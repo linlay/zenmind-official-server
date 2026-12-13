@@ -27,6 +27,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if cfg.SMTPPassword != "" && cfg.SMTPUsername == "" {
+		log.Print("email delivery disabled: set SMTP_USERNAME alongside SMTP_PASSWORD")
+	}
 	oidc, err := config.OIDCClientsFromEnv()
 	if err != nil {
 		return err
@@ -94,16 +97,18 @@ func run() error {
 	defer updateFiles.Close()
 
 	app := auth.NewServer(store, auth.ServerOptions{
-		WebOIDCClient:     webOIDCClient,
-		LocalGateway:      localGateway,
-		BotModelToken:     botModelToken,
-		DesktopClientID:   oidc.DesktopClientID,
-		DesktopIDTokenTTL: oidc.DesktopIDTokenTTL,
-		WebIDTokenTTL:     oidc.Web.IDTokenTTL,
-		CookieName:        cfg.CookieName,
-		CookieSecure:      cfg.CookieSecure,
-		SessionTTL:        cfg.SessionTTL,
-		TrustedProxyCIDRs: cfg.TrustedProxyCIDRs,
+		SSOHeaderPrefix:    cfg.SSOHeaderPrefix,
+		LegacyHeaderPrefix: cfg.LegacyHeaderPrefix,
+		WebOIDCClient:      webOIDCClient,
+		LocalGateway:       localGateway,
+		BotModelToken:      botModelToken,
+		DesktopClientID:    oidc.DesktopClientID,
+		DesktopIDTokenTTL:  oidc.DesktopIDTokenTTL,
+		WebIDTokenTTL:      oidc.Web.IDTokenTTL,
+		CookieName:         cfg.CookieName,
+		CookieSecure:       cfg.CookieSecure,
+		SessionTTL:         cfg.SessionTTL,
+		TrustedProxyCIDRs:  cfg.TrustedProxyCIDRs,
 		Google: auth.NewGoogleProvider(auth.GoogleProviderConfig{
 			ClientID:        cfg.GoogleClientID,
 			ClientSecret:    cfg.GoogleSecret,
@@ -114,6 +119,7 @@ func run() error {
 		AuthFailureURL: cfg.AuthFailureURL,
 		AuthLoginURL:   cfg.AuthLoginURL,
 		AvatarProxy: auth.AvatarProxyConfig{
+			UserAgent:      cfg.BrandName + "-Avatar-Proxy/1.0",
 			Enabled:        cfg.AvatarProxyEnabled,
 			PublicOrigin:   cfg.AuthPublicOrigin,
 			AllowedOrigins: cfg.AvatarUpstreamOrigins,
@@ -130,6 +136,7 @@ func run() error {
 			PrivateKeyPEM:    cfg.SSOJWTPrivateKeyPEM,
 			Issuer:           cfg.SSOJWTIssuer,
 			Audiences:        cfg.SSOJWTAudiences,
+			ServiceAudience:  cfg.ServiceAudience,
 			UsePublicSubject: cfg.SSOJWTSubjectFormat == "uuid",
 			KeyID:            cfg.SSOJWTKeyID,
 			TTL:              cfg.SSOJWTTTL,
@@ -142,11 +149,12 @@ func run() error {
 		DesktopUpdates:    updateFiles,
 		DownloadStore:     downloadStore,
 		Mailer: auth.NewSMTPMailer(auth.SMTPMailerConfig{
-			Host:     cfg.SMTPHost,
-			Port:     cfg.SMTPPort,
-			Username: cfg.SMTPUsername,
-			Password: cfg.SMTPPassword,
-			From:     cfg.SMTPFrom,
+			BrandName: cfg.BrandName,
+			Host:      cfg.SMTPHost,
+			Port:      cfg.SMTPPort,
+			Username:  cfg.SMTPUsername,
+			Password:  cfg.SMTPPassword,
+			From:      cfg.SMTPFrom,
 		}),
 	})
 	server := &http.Server{
@@ -157,7 +165,7 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("ZenMind API listening on %s", cfg.Addr)
+		log.Printf("%s API listening on %s", cfg.BrandName, cfg.Addr)
 		errCh <- server.ListenAndServe()
 	}()
 

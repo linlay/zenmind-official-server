@@ -20,6 +20,8 @@ func TestBotModelTokenUsesActiveAccountWithoutWebSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := testDesktopJWTConfig(t)
+	cfg.Audiences = []string{"extra", "example-services"}
+	cfg.ServiceAudience = "example-services"
 	const botID = "f9be00af-121f-4b16-9782-a80b8c1c43ab"
 	const serviceToken = "test-model-service-credential"
 	for _, tc := range []struct {
@@ -66,7 +68,7 @@ func TestBotModelTokenUsesActiveAccountWithoutWebSession(t *testing.T) {
 				t.Fatalf("verify model token: %v", err)
 			}
 			audience, _ := claims.GetAudience()
-			if !slices.Equal(audience, []string{"zenmind-services"}) || claims["scope"] != "models:invoke" ||
+			if !slices.Equal(audience, []string{"example-services"}) || claims["scope"] != "models:invoke" ||
 				claims["sub"] != tc.subject || claims["bot_id"] != tc.bot {
 				t.Fatal("unexpected token claims")
 			}

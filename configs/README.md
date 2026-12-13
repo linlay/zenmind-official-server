@@ -23,7 +23,7 @@ The shipped web registration has `enabled: false` so a Desktop-only deployment c
 
 Set `BOT_MODEL_TOKEN_FILE` to enable Transit Hub token issuance for Cloud Bots. Mount the same dedicated random service credential in the issuer and Gateway. It must contain 32 to 4096 visible ASCII characters and be distinct from the web session status credential.
 
-The Gateway verifies the Bot and resolves its owner from its database. It calls `POST /api/auth/bot-model-token` over HTTPS with the service credential and JSON fields `bot_id` and `sub`. The issuer verifies that the official account is active and returns a five-minute RS256 token with the owner as `sub`, the signed Bot UUID, sole audience `zenmind-services` and scope `models:invoke`. Issuance works independently of website sessions.
+The Gateway verifies the Bot and resolves its owner from its database. It calls `POST /api/auth/bot-model-token` over HTTPS with the service credential and JSON fields `bot_id` and `sub`. The issuer verifies that the official account is active and returns a five-minute RS256 token with the owner as `sub`, the signed Bot UUID, a single shared service audience (default `zenmind-services`, see [branding and compatibility](../README.md#branding-and-compatibility)) and scope `models:invoke`. Issuance works independently of website sessions.
 
 Use duration strings such as `24h` for `id_token_ttl`. The duration must be a positive whole number of seconds.
 

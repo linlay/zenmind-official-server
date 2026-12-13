@@ -21,6 +21,8 @@ func TestUserInfoResolvesBothOfficialSubjectFormats(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := testDesktopJWTConfig(t)
+	cfg.Audiences = []string{"other", "example-services"}
+	cfg.ServiceAudience = "example-services"
 	s := NewServer(store, ServerOptions{
 		DesktopJWT: cfg,
 		AvatarProxy: AvatarProxyConfig{
@@ -35,15 +37,17 @@ func TestUserInfoResolvesBothOfficialSubjectFormats(t *testing.T) {
 		name, subject, audience, scope string
 		status                         int
 	}{
-		{"legacy", "user:6", "zenmind-services", "profile market", http.StatusOK},
-		{"numeric", "6", "zenmind-services", "profile", http.StatusOK},
-		{"public UUID", publicSubject, "zenmind-services", "profile", http.StatusOK},
-		{"unknown public UUID", "6db6f525-a3b8-46e8-b619-57ad5faee37b", "zenmind-services", "profile", http.StatusForbidden},
-		{"ambiguous ID", "06", "zenmind-services", "profile", http.StatusUnauthorized},
+		{"legacy", "user:6", "example-services", "profile market", http.StatusOK},
+		{"numeric", "6", "example-services", "profile", http.StatusOK},
+		{"public UUID", publicSubject, "example-services", "profile", http.StatusOK},
+		{"unknown public UUID", "6db6f525-a3b8-46e8-b619-57ad5faee37b", "example-services", "profile", http.StatusForbidden},
+		{"ambiguous ID", "06", "example-services", "profile", http.StatusUnauthorized},
+		{"secondary audience", "6", "other", "profile", http.StatusUnauthorized},
+		{"old audience", "6", "zenmind-services", "profile", http.StatusUnauthorized},
 		{"market proxy", "6", "market", "market", http.StatusUnauthorized},
-		{"missing profile scope", "6", "zenmind-services", "market", http.StatusForbidden},
-		{"inactive account", "7", "zenmind-services", "profile", http.StatusForbidden},
-		{"missing account", "8", "zenmind-services", "profile", http.StatusForbidden},
+		{"missing profile scope", "6", "example-services", "market", http.StatusForbidden},
+		{"inactive account", "7", "example-services", "profile", http.StatusForbidden},
+		{"missing account", "8", "example-services", "profile", http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{

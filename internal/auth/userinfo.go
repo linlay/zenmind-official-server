@@ -20,7 +20,7 @@ type userInfoClaims struct {
 func (s *Server) requireUserInfoUser(w http.ResponseWriter, r *http.Request, avatar bool) (User, string, []string, bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	signer := s.desktopJWTSigner
-	if !signer.configured() {
+	if !signer.configured() || signer.serviceAudience == "" {
 		writeError(w, http.StatusServiceUnavailable, "sso_jwt_not_configured", "Official sign-in is not configured.")
 		return User{}, "", nil, false
 	}
@@ -33,7 +33,7 @@ func (s *Server) requireUserInfoUser(w http.ResponseWriter, r *http.Request, ava
 	},
 		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
 		jwt.WithIssuer(signer.issuer),
-		jwt.WithAudience("zenmind-services", signer.issuer+"/api/userinfo"),
+		jwt.WithAudience(signer.serviceAudience, signer.issuer+"/api/userinfo"),
 		jwt.WithExpirationRequired(),
 		jwt.WithTimeFunc(s.now),
 	)

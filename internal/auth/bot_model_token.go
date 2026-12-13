@@ -51,7 +51,7 @@ func (s *Server) issueBotModelToken(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	if !s.desktopJWTSigner.configured() {
+	if !s.desktopJWTSigner.configured() || s.desktopJWTSigner.serviceAudience == "" {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 		return
 	}
@@ -71,7 +71,7 @@ func (s *Server) issueBotModelToken(w http.ResponseWriter, r *http.Request) {
 	}
 	const ttl = 5 * time.Minute
 	access, err := s.desktopJWTSigner.issueWithPolicy(identityClaims{BotID: input.BotID}, input.Subject,
-		s.now().UTC(), []string{"zenmind-services"}, "models:invoke", ttl)
+		s.now().UTC(), []string{s.desktopJWTSigner.serviceAudience}, "models:invoke", ttl)
 	if err != nil {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 		return

@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"mime"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strings"
 	"time"
@@ -16,14 +18,16 @@ type Mailer interface {
 }
 
 type SMTPMailerConfig struct {
-	Host     string
-	Port     string
-	Username string
-	Password string
-	From     string
+	BrandName string
+	Host      string
+	Port      string
+	Username  string
+	Password  string
+	From      string
 }
 
 type SMTPMailer struct {
+	brand    string
 	host     string
 	port     string
 	username string
@@ -45,6 +49,7 @@ func NewSMTPMailer(cfg SMTPMailerConfig) Mailer {
 		return disabledMailer{}
 	}
 	return SMTPMailer{
+		brand:    cfg.BrandName,
 		host:     host,
 		port:     port,
 		username: strings.TrimSpace(cfg.Username),
@@ -58,11 +63,11 @@ func (m SMTPMailer) SendEmailCode(ctx context.Context, to, code, purpose string)
 	if action == "" {
 		action = "sign in"
 	}
-	return m.send(ctx, to, "Your ZenMind verification code", fmt.Sprintf("Use %s to %s on ZenMind. This code expires in 10 minutes. Never share it. If you did not request it, ignore this email.", code, action))
+	return m.send(ctx, to, "Your "+m.brand+" verification code", fmt.Sprintf("Use %s to %s on %s. This code expires in 10 minutes. Never share it. If you did not request it, ignore this email.", code, action, m.brand))
 }
 
 func (m SMTPMailer) SendPasswordChanged(ctx context.Context, to string) error {
-	return m.send(ctx, to, "ZenMind password changed", "Your ZenMind password was just changed. If this was not you, reset it immediately on the ZenMind website.")
+	return m.send(ctx, to, m.brand+" password changed", fmt.Sprintf("Your %[1]s password was just changed. If this was not you, reset it immediately on the %[1]s website.", m.brand))
 }
 
 func (m SMTPMailer) send(ctx context.Context, to, subject, body string) error {
@@ -72,15 +77,7 @@ func (m SMTPMailer) send(ctx context.Context, to, subject, body string) error {
 	}
 
 	addr := net.JoinHostPort(m.host, m.port)
-	message := strings.Join([]string{
-		"From: ZenMind <" + m.from + ">",
-		"To: " + to,
-		"Subject: " + subject,
-		"MIME-Version: 1.0",
-		"Content-Type: text/plain; charset=UTF-8",
-		"",
-		body,
-	}, "\r\n")
+	message := m.message(to, subject, body)
 
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
@@ -134,4 +131,17 @@ func (disabledMailer) SendEmailCode(context.Context, string, string, string) err
 
 func (disabledMailer) SendPasswordChanged(context.Context, string) error {
 	return fmt.Errorf("email not configured")
+}
+
+func (m SMTPMailer) message(to, subject, body string) string {
+	return strings.Join([]string{
+		"From: " + (&mail.Address{Name: m.brand, Address: m.from}).String(),
+		"To: " + to,
+		"Subject: " + mime.QEncoding.Encode("utf-8", subject),
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=UTF-8",
+		"",
+		body,
+	}, "\r\n")
+
 }

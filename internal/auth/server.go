@@ -23,6 +23,8 @@ import (
 )
 
 type Server struct {
+	ssoBridgeHeader    string
+	identityHeaders    []string
 	store              Store
 	cookieName         string
 	cookieSecure       bool
@@ -57,6 +59,8 @@ type Server struct {
 }
 
 type ServerOptions struct {
+	SSOHeaderPrefix    string
+	LegacyHeaderPrefix string
 	CookieName         string
 	CookieSecure       bool
 	SessionTTL         time.Duration
@@ -89,7 +93,7 @@ type ServerOptions struct {
 func NewServer(store Store, opts ServerOptions) *Server {
 	cookieName := opts.CookieName
 	if cookieName == "" {
-		cookieName = "zenmind_session"
+		cookieName = "session"
 	}
 	sessionTTL := opts.SessionTTL
 	if sessionTTL <= 0 {
@@ -136,7 +140,25 @@ func NewServer(store Store, opts ServerOptions) *Server {
 		}
 	}
 
+	prefix := opts.SSOHeaderPrefix
+	if prefix == "" {
+		prefix = "X-Site"
+	}
+	// Always strip the original deployment's identity headers too, even after
+	// switching namespaces. Only the configured bridge header is trusted.
+	var identityHeaders []string
+	namespaces := []string{prefix}
+	if legacy := opts.LegacyHeaderPrefix; legacy != "" && !strings.EqualFold(legacy, prefix) {
+		namespaces = append(namespaces, legacy)
+	}
+	for _, ns := range namespaces {
+		for _, suffix := range []string{"-User-ID", "-User-Email", "-User-Role", "-Market-Proxy-Token", "-SSO-Bridge-Token"} {
+			identityHeaders = append(identityHeaders, ns+suffix)
+		}
+	}
 	return &Server{
+		ssoBridgeHeader:    prefix + "-SSO-Bridge-Token",
+		identityHeaders:    identityHeaders,
 		store:              store,
 		desktopClientID:    opts.DesktopClientID,
 		desktopIDTokenTTL:  desktopIDTokenTTL,
@@ -619,7 +641,7 @@ func (s *Server) desktopSsoStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Compatibility path for the old nginx config that protected /start directly.
-	if s.isTrustedDesktopSsoBridgeRequest(r) {
+	if s.isTrustedSsoBridgeRequest(r) {
 		s.completeDesktopSsoBridge(w, r, desktopContext)
 		return
 	}
@@ -647,7 +669,7 @@ func (s *Server) desktopSsoContinue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.isTrustedDesktopSsoBridgeRequest(r) {
+	if s.isTrustedSsoBridgeRequest(r) {
 		s.clearDesktopSsoBridgeCookies(w)
 		s.completeDesktopSsoBridge(w, r, desktopContext)
 		return
@@ -854,7 +876,7 @@ func (s *Server) csrf(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authentikSsoSession(w http.ResponseWriter, r *http.Request) {
-	if s.ssoBridgeToken == "" || strings.TrimSpace(r.Header.Get("X-ZenMind-SSO-Bridge-Token")) != s.ssoBridgeToken {
+	if !s.isTrustedSsoBridgeRequest(r) {
 		s.recordLogin(r, LoginLog{AuthMethod: "authentik", LoginResult: "failure", FailureReason: "untrusted_bridge"})
 		s.redirectFailure(w, r, "sso_untrusted_bridge")
 		return
@@ -1063,7 +1085,7 @@ func (s *Server) marketProxy(w http.ResponseWriter, r *http.Request) {
 		req.URL.Path = singleJoiningSlash(target.Path, "/api"+suffix)
 		req.URL.RawQuery = r.URL.RawQuery
 		req.Host = target.Host
-		stripIdentityHeaders(req.Header)
+		s.stripIdentityHeaders(req.Header)
 		req.Header.Del("Cookie")
 		if gatewayToken != "" {
 			req.Header.Set("Authorization", "Bearer "+gatewayToken)
@@ -1076,12 +1098,11 @@ func (s *Server) marketProxy(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
-func stripIdentityHeaders(header http.Header) {
+func (s *Server) stripIdentityHeaders(header http.Header) {
 	header.Del("Authorization")
-	header.Del("X-ZenMind-User-ID")
-	header.Del("X-ZenMind-User-Email")
-	header.Del("X-ZenMind-User-Role")
-	header.Del("X-ZenMind-Market-Proxy-Token")
+	for _, name := range s.identityHeaders {
+		header.Del(name)
+	}
 	header.Del("X-Forwarded-User")
 	header.Del("X-Forwarded-Email")
 	header.Del("X-Forwarded-Groups")
@@ -1149,8 +1170,8 @@ func (s *Server) desktopSSOAuthMethod() string {
 	return "desktop_" + normalizeDesktopSSOProvider(s.desktopSSOProvider)
 }
 
-func (s *Server) isTrustedDesktopSsoBridgeRequest(r *http.Request) bool {
-	return s.ssoBridgeToken != "" && strings.TrimSpace(r.Header.Get("X-ZenMind-SSO-Bridge-Token")) == s.ssoBridgeToken
+func (s *Server) isTrustedSsoBridgeRequest(r *http.Request) bool {
+	return s.ssoBridgeToken != "" && strings.TrimSpace(r.Header.Get(s.ssoBridgeHeader)) == s.ssoBridgeToken
 }
 
 func (s *Server) sessionCookie(token string, expiresAt time.Time) *http.Cookie {

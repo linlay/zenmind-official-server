@@ -8,12 +8,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/linlay/zenmind-official-server/internal/config"
 	"github.com/linlay/zenmind-official-server/internal/release"
-)
-
-const (
-	defaultDBPath      = "/docker/zenmind-official-server/data/data.sqlite"
-	defaultReleaseRoot = "/docker/zenmind-releases"
 )
 
 func main() {
@@ -40,9 +36,13 @@ func runUpsert(args []string) error {
 	flags := flag.NewFlagSet("upsert", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 
+	db, root, err := config.ReleasePaths()
+	if err != nil {
+		return err
+	}
 	var opts release.UpsertFileOptions
-	flags.StringVar(&opts.DBPath, "db", env("SQLITE_DB_PATH", defaultDBPath), "SQLite database path")
-	flags.StringVar(&opts.ReleaseRoot, "release-root", env("RELEASE_ROOT", defaultReleaseRoot), "release file root")
+	flags.StringVar(&opts.DBPath, "db", db, "SQLite database path")
+	flags.StringVar(&opts.ReleaseRoot, "release-root", root, "release file root")
 	flags.StringVar(&opts.Key, "key", "", "installer key: mac or windows")
 	flags.StringVar(&opts.Version, "version", "", "installer version")
 	flags.StringVar(&opts.Source, "source", "", "source installer file")
@@ -62,12 +62,4 @@ func runUpsert(args []string) error {
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(installer)
-}
-
-func env(key, fallback string) string {
-	value := os.Getenv(key)
-	if value == "" {
-		return fallback
-	}
-	return value
 }

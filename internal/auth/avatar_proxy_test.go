@@ -55,6 +55,7 @@ func avatarTestServer(
 		DesktopJWT:   testDesktopJWTConfig(t),
 		AuthLoginURL: "/login",
 		AvatarProxy: AvatarProxyConfig{
+			UserAgent:      "Example-Avatar-Proxy/1.0",
 			Enabled:        true,
 			PublicOrigin:   "https://www.zenmind.cc",
 			AllowedOrigins: []string{upstream.URL},
@@ -73,6 +74,9 @@ func TestAvatarProxyHidesUpstreamURLAndCachesAuthenticatedResponse(t *testing.T)
 	var requestCount atomic.Int32
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestCount.Add(1)
+		if r.UserAgent() != "Example-Avatar-Proxy/1.0" {
+			t.Errorf("unexpected avatar agent %q", r.UserAgent())
+		}
 		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
 			t.Fatalf("upstream received credentials: %#v", r.Header)
 		}
