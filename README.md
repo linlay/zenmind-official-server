@@ -44,7 +44,7 @@ Go 1.26 backend for the ZenMind official site login flow.
 
 Use the existing credential table. No schema migration is needed. New passwords take 9–128 Unicode code points with at least two of uppercase letters, lowercase letters, decimal digits and punctuation (including ASCII symbols). Use the matching `purpose` on email-code/start (`register`, `set`, `reset` or the default `login`). Only the latest code for a mailbox is valid. Registration signs in immediately. Reset requires signing in again.
 
-The profile uses `user.hasPassword` from /api/auth/me. Password operations require a single enabled member account per normalized email. Resolve duplicate emails before rollout. Administrators must use local login. Password updates invalidate existing sessions, pending desktop SSO tickets and refresh grants. Already issued standalone access tokens may remain valid until expiry.
+The profile uses `user.hasPassword` from /api/auth/me. Password operations normally require one enabled member per normalized email. If two enabled members share an email, only a Google or email-code member with a verified email-code identity matching that mailbox can manage passwords, and only when the other member is an Authentik account without linked identities or local credentials. Linking new identities still requires an unambiguous email. Administrators must use local login. Password updates invalidate existing sessions, pending desktop SSO tickets and refresh grants. Already issued standalone access tokens may remain valid until expiry.
 
 ## Branding and compatibility
 

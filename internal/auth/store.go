@@ -497,7 +497,7 @@ func upsertIdentityTx(ctx context.Context, tx *sql.Tx, provider, subject, email,
 	)
 	err := row.Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
-		existing, lookupErr := passwordAccount(ctx, tx, email, true)
+		existing, lookupErr := passwordAccount(ctx, tx, email, linkIdentity)
 		userID, err = existing.ID, lookupErr
 		if errors.Is(err, ErrNotFound) {
 			result, insertErr := tx.ExecContext(
