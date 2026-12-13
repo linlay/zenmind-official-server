@@ -52,7 +52,7 @@ func (cfg *Config) configureBrand(d brandConfig) error {
 		return errors.New("SSO_HEADER_PREFIX must be an X- prefixed HTTP header namespace")
 	}
 	cfg.LegacyHeaderPrefix = d.HeaderPrefix
-	// A multi-audience desktop token must not broaden UserInfo or Bot grants.
+	// A multi-audience desktop token must not broaden UserInfo or offline grants.
 	cfg.ServiceAudience = strings.TrimSpace(env("SSO_SERVICE_AUDIENCE", ""))
 	if cfg.ServiceAudience == "" {
 		cfg.ServiceAudience = d.ServiceAudience

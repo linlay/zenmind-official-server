@@ -29,11 +29,11 @@ const webOIDCCodeSchema = `CREATE TABLE IF NOT EXISTS auth_oidc_web_code (
 ) ENGINE=InnoDB`
 
 type WebOIDCClient struct {
-	ClientID, RedirectURL, StatusToken string
+	ClientID, RedirectURL, StatusToken, OfflineGrantToken string
 }
 
-func LoadWebOIDCClient(clientID, redirectURL, tokenFile, desktopClientID string) (*WebOIDCClient, error) {
-	if clientID == "" && redirectURL == "" && tokenFile == "" {
+func LoadWebOIDCClient(clientID, redirectURL, tokenFile, offlineGrantFile, desktopClientID string) (*WebOIDCClient, error) {
+	if clientID == "" && redirectURL == "" && tokenFile == "" && offlineGrantFile == "" {
 		return nil, nil
 	}
 	u, err := url.Parse(redirectURL)
@@ -46,10 +46,20 @@ func LoadWebOIDCClient(clientID, redirectURL, tokenFile, desktopClientID string)
 	if err != nil {
 		return nil, fmt.Errorf("session status credential: %w", err)
 	}
-	return &WebOIDCClient{ClientID: clientID, RedirectURL: redirectURL, StatusToken: status}, nil
+	client := &WebOIDCClient{ClientID: clientID, RedirectURL: redirectURL, StatusToken: status}
+	if offlineGrantFile != "" {
+		client.OfflineGrantToken, err = readOIDCServiceToken(offlineGrantFile)
+		if err != nil {
+			return nil, fmt.Errorf("offline grant credential: %w", err)
+		}
+		if client.OfflineGrantToken == status {
+			return nil, errors.New("offline grant and session status credentials must be distinct")
+		}
+	}
+	return client, nil
 }
 
-func LoadLocalGateway(id, callback, file, desktopID string, primary *WebOIDCClient, modelToken string) (*WebOIDCClient, error) {
+func LoadLocalGateway(id, callback, file, desktopID string, primary *WebOIDCClient, legacyToken string) (*WebOIDCClient, error) {
 	endpoint, err := url.Parse(callback)
 	if err != nil || !net.ParseIP(endpoint.Hostname()).IsLoopback() || endpoint.Port() == "" {
 		return nil, errors.New("local gateway requires a loopback callback with an explicit port")
@@ -57,11 +67,11 @@ func LoadLocalGateway(id, callback, file, desktopID string, primary *WebOIDCClie
 	if primary != nil && (primary.ClientID == id || primary.RedirectURL == callback) {
 		return nil, errors.New("local gateway conflicts with an existing registration")
 	}
-	client, err := LoadWebOIDCClient(id, callback, file, desktopID)
+	client, err := LoadWebOIDCClient(id, callback, file, "", desktopID)
 	if err != nil {
 		return nil, err
 	}
-	if client.StatusToken == modelToken || (primary != nil && client.StatusToken == primary.StatusToken) {
+	if client.StatusToken == legacyToken || (primary != nil && (client.StatusToken == primary.StatusToken || client.StatusToken == primary.OfflineGrantToken)) {
 		return nil, errors.New("local gateway requires a distinct credential")
 	}
 	return client, nil
@@ -165,7 +175,7 @@ func (s *Server) oidcSessionStatus(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Session status is unavailable.")
 }
 
-func (s *Server) saveWebGrant(r *http.Request, hash, nonce string, now time.Time) error {
+func (s *Server) saveWebGrant(r *http.Request, client, hash, nonce string, now time.Time) error {
 	codes, ok := s.store.(webOIDCCodeStore)
 	if !ok {
 		return errors.New("web grant store unavailable")
@@ -174,10 +184,10 @@ func (s *Server) saveWebGrant(r *http.Request, hash, nonce string, now time.Time
 	if err != nil {
 		return err
 	}
-	return codes.saveWebOIDCCode(r.Context(), hash, webOIDCGrant{Session: tokenHash(cookie), Nonce: nonce}, now, now.Add(s.desktopTicketTTL))
+	return codes.saveWebOIDCCode(r.Context(), hash, webOIDCGrant{Session: tokenHash(cookie), Nonce: nonce}, now, now.Add(s.codeTTL(client)))
 }
 
-func (s *Server) prepareWebOIDCGrant(r *http.Request, grants oidcGrantStore, hash string, now time.Time) error {
+func (s *Server) prepareWebOIDCGrant(r *http.Request, client string, grants oidcGrantStore, hash string, now time.Time) error {
 	codes, ok := s.store.(webOIDCCodeStore)
 	if !ok {
 		return errors.New("web OIDC code store unavailable")
@@ -195,5 +205,5 @@ func (s *Server) prepareWebOIDCGrant(r *http.Request, grants oidcGrantStore, has
 	if err != nil {
 		return err
 	}
-	return grants.createOIDCGrant(ctx, hash, oidcGrant{UserID: user.ID, Subject: sub, Nonce: code.Nonce, Scope: "openid", SessionHash: code.Session}, now, now.Add(s.desktopTicketTTL))
+	return grants.createOIDCGrant(ctx, hash, oidcGrant{UserID: user.ID, Subject: sub, Nonce: code.Nonce, Scope: "openid", SessionHash: code.Session}, now, now.Add(s.codeTTL(client)))
 }

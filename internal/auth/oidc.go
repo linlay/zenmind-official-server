@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/linlay/zenmind-official-server/internal/config"
 )
 
 func (s *Server) oidcProviderReady(w http.ResponseWriter) bool {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	if (s.desktopClientID == "" && s.webOIDCClient == nil && s.localGateway == nil) || !s.desktopJWTSigner.configured() {
+	if !s.hasOIDCClients() || !s.identitySigner.configured() {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 		return false
 	}
@@ -32,7 +33,7 @@ func (s *Server) oidcDiscovery(w http.ResponseWriter, _ *http.Request) {
 	if !s.oidcProviderReady(w) {
 		return
 	}
-	i := s.desktopJWTSigner.issuer
+	i := s.identitySigner.issuer
 	metadata := map[string]any{
 		"issuer":                                i,
 		"authorization_endpoint":                i + "/oauth2/authorize",
@@ -45,12 +46,8 @@ func (s *Server) oidcDiscovery(w http.ResponseWriter, _ *http.Request) {
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 		"code_challenge_methods_supported":      []string{"S256"},
 		"token_endpoint_auth_methods_supported": []string{"none"},
-		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
-		"scopes_supported":                      []string{"openid", "profile", "email"},
 	}
-	if s.webOIDCClient != nil || s.localGateway != nil {
-		metadata["session_status_endpoint"] = i + "/api/auth/session-status"
-	}
+	s.addClientMetadata(metadata, i)
 	writeJSON(w, 200, metadata)
 }
 
@@ -58,33 +55,13 @@ func (s *Server) oidcJWKS(w http.ResponseWriter, _ *http.Request) {
 	if !s.oidcProviderReady(w) {
 		return
 	}
-	signer := s.desktopJWTSigner
+	signer := s.identitySigner
 	key := signer.privateKey.PublicKey
 	writeJSON(w, 200, map[string]any{"keys": []map[string]string{{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": signer.keyID, "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes())}}})
 }
 
 func oidcCodeHash(code, client, redirect, challenge string) string {
 	return tokenHash(strings.Join([]string{code, client, redirect, challenge}, "\x00"))
-}
-
-func (s *Server) webClient(id string) *WebOIDCClient {
-	for _, registration := range []*WebOIDCClient{s.webOIDCClient, s.localGateway} {
-		if registration != nil && id != "" && id == registration.ClientID {
-			return registration
-		}
-	}
-	return nil
-}
-
-func (s *Server) isWebClient(id string) bool {
-	return s.webClient(id) != nil
-}
-
-func (s *Server) registeredRedirect(client, redirect string) bool {
-	if registration := s.webClient(client); registration != nil {
-		return redirect == registration.RedirectURL
-	}
-	return client != "" && client == s.desktopClientID && isAllowedDesktopCallbackURL(redirect)
 }
 
 func (s *Server) oidcAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -100,8 +77,12 @@ func (s *Server) oidcAuthorize(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_request")
 		return
 	}
+	if !s.tokenPolicies[client].Allows("authorization_code") {
+		oauthError(w, 400, "unauthorized_client")
+		return
+	}
 	answer := func(values map[string]string) {
-		http.Redirect(w, r, buildDesktopCallbackURL(desktopOAuthContext{CallbackURL: redirect, DesktopState: state}, values), http.StatusSeeOther)
+		http.Redirect(w, r, buildOIDCCallbackURL(redirect, state, values), http.StatusSeeOther)
 	}
 	if (web && (nonce == "" || state == "")) || !singleParam(q, "response_type", "code") || !singleParam(q, "code_challenge_method", "S256") || len(q["code_challenge"]) != 1 || !oauthCodeValue.MatchString(q.Get("code_challenge")) || len(q["nonce"]) > 1 || len(nonce) > 255 || len(q["state"]) > 1 || len(state) > 512 {
 		answer(map[string]string{"error": "invalid_request"})
@@ -110,7 +91,7 @@ func (s *Server) oidcAuthorize(w http.ResponseWriter, r *http.Request) {
 	scopes := strings.Fields(q.Get("scope"))
 	slices.Sort(scopes)
 	scopes = slices.Compact(scopes)
-	if (web && len(scopes) != 1) || len(q["scope"]) != 1 || !slices.Contains(scopes, "openid") || slices.ContainsFunc(scopes, func(scope string) bool { return scope != "openid" && scope != "email" && scope != "profile" }) {
+	if len(q["scope"]) != 1 || !s.permittedScopes(client, scopes) {
 		answer(map[string]string{"error": "invalid_scope"})
 		return
 	}
@@ -140,9 +121,9 @@ func (s *Server) oidcAuthorize(w http.ResponseWriter, r *http.Request) {
 		hash := oidcCodeHash(code, client, redirect, q.Get("code_challenge"))
 		now := s.now().UTC()
 		if web {
-			err = s.saveWebGrant(r, hash, nonce, now)
+			err = s.saveWebGrant(r, client, hash, nonce, now)
 		} else {
-			err = s.saveDesktopGrant(r, hash, user.ID, nonce, strings.Join(scopes, " "), now)
+			err = s.saveNativeGrant(r, hash, user.ID, nonce, strings.Join(scopes, " "), now)
 		}
 	}
 	if err != nil {
@@ -150,18 +131,6 @@ func (s *Server) oidcAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer(map[string]string{"code": code})
-}
-
-func (s *Server) saveDesktopGrant(r *http.Request, hash string, userID int64, nonce, scope string, now time.Time) error {
-	grants, ok := s.store.(oidcGrantStore)
-	if !ok {
-		return errors.New("desktop grant store unavailable")
-	}
-	subject, err := s.jwtSubject(r.Context(), userID)
-	if err != nil {
-		return err
-	}
-	return grants.createOIDCGrant(r.Context(), hash, oidcGrant{UserID: userID, Subject: subject, Nonce: nonce, Scope: scope}, now, now.Add(s.desktopTicketTTL))
 }
 
 func (s *Server) oidcClientForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
@@ -181,12 +150,7 @@ func (s *Server) oidcClientForm(w http.ResponseWriter, r *http.Request) (url.Val
 		}
 	}
 	client := r.PostForm.Get("client_id")
-	if client == "" || (client != s.desktopClientID && !s.isWebClient(client)) {
-		oauthError(w, 400, "invalid_client")
-		return nil, false
-	}
-	if s.localGateway != nil && client == s.localGateway.ClientID && !s.localGateway.acceptsCredential(bearerTokenFromRequest(r)) {
-		oauthError(w, http.StatusUnauthorized, "invalid_client")
+	if !s.validateOIDCClient(w, r, client) {
 		return nil, false
 	}
 	return r.PostForm, true
@@ -198,10 +162,27 @@ func (s *Server) oidcToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := form.Get("client_id")
+	grantType := form.Get("grant_type")
+	if grantType != "authorization_code" && grantType != "refresh_token" && grantType != config.TokenExchangeGrant {
+		oauthError(w, 400, "unsupported_grant_type")
+		return
+	}
+	if !s.tokenPolicies[client].Allows(grantType) {
+		oauthError(w, 400, "unauthorized_client")
+		return
+	}
+	if grantType == config.TokenExchangeGrant {
+		s.exchangeOfflineGrant(w, r, form)
+		return
+	}
+	if form.Has("grant_id") || form.Has("next_refresh_token") {
+		s.refreshOfflineGrant(w, r, form)
+		return
+	}
 	web := s.isWebClient(client)
 	var hash string
 	refresh := false
-	switch form.Get("grant_type") {
+	switch grantType {
 	case "authorization_code":
 		if !oauthCodeValue.MatchString(form.Get("code")) || !pkceVerifierValue.MatchString(form.Get("code_verifier")) || !s.registeredRedirect(client, form.Get("redirect_uri")) {
 			oauthError(w, 400, "invalid_grant")
@@ -232,11 +213,11 @@ func (s *Server) oidcToken(w http.ResponseWriter, r *http.Request) {
 	nextHash := tokenHash(client + "\x00" + next)
 	now := s.now().UTC()
 	if web && !refresh {
-		err = s.prepareWebOIDCGrant(r, st, hash, now)
+		err = s.prepareWebOIDCGrant(r, client, st, hash, now)
 	}
 	var response map[string]any
 	if err == nil {
-		err = st.rotateOIDCGrant(r.Context(), hash, refresh, web, nextHash, now, now.Add(s.sessionTTL), func(grant oidcGrant, role string) error {
+		err = st.rotateOIDCGrant(r.Context(), hash, refresh, web, nextHash, now, now.Add(policyDuration(s.tokenPolicies[client].RefreshTTL, s.sessionTTL)), func(grant oidcGrant, role string) error {
 			var issueErr error
 			response, issueErr = s.oidcTokenResponse(client, grant, role, next, refresh, now)
 			return issueErr
@@ -253,38 +234,8 @@ func (s *Server) oidcToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-func (s *Server) oidcTokenResponse(client string, grant oidcGrant, role, nextRefresh string, refreshing bool, now time.Time) (map[string]any, error) {
-	signer := s.desktopJWTSigner
-	idTTL, accessTTL := s.desktopIDTokenTTL, signer.ttl
-	audiences := signer.audiences
-	scope := grant.Scope
-	claims := identityClaims{}
-	if s.isWebClient(client) {
-		idTTL, accessTTL = s.webIDTokenTTL, 5*time.Minute
-		audiences = []string{signer.issuer + "/api/userinfo"}
-	} else {
-		scope += " " + desktopBusinessScope
-		if role != "" && role != "user" {
-			claims.Role = &role
-		}
-	}
-	access, err := signer.issueWithPolicy(claims, grant.Subject, now, audiences, scope, accessTTL)
-	if err != nil {
-		return nil, err
-	}
-	nonce := grant.Nonce
-	if refreshing {
-		nonce = ""
-	}
-	id, err := s.signIDToken(client, grant.Subject, nonce, grant.SessionHash, now, idTTL)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"id_token": id, "access_token": access.Token, "token_type": "Bearer", "expires_in": int64(access.ExpiresAt.Sub(now) / time.Second), "refresh_token": nextRefresh, "scope": scope}, nil
-}
-
 func (s *Server) signIDToken(client, sub, nonce, sid string, now time.Time, ttl time.Duration) (string, error) {
-	signer := s.desktopJWTSigner
+	signer := s.identitySigner
 	iat := now.Unix()
 	claims := jwt.MapClaims{"iss": signer.issuer, "sub": sub, "aud": client, "iat": iat, "exp": iat + int64(ttl/time.Second)}
 	if nonce != "" {

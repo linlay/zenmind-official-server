@@ -1,2 +1,8 @@
 client_id: zenmind-desktop
+allowed_scopes: [openid, profile, email]
+service_scopes: [market, tunnel, kanban, im]
+grant_types: [authorization_code, refresh_token]
+authorization_code_ttl: 2m
 id_token_ttl: 24h
+access_token_ttl: 12h
+# Omit refresh_token_ttl to inherit SESSION_TTL.

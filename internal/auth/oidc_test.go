@@ -65,7 +65,7 @@ func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.
 		t.Fatal(err)
 	}
 	client := clients.DesktopClientID
-	web, err := LoadWebOIDCClient(clients.Web.ClientID, clients.Web.RedirectURL, clients.Web.StatusTokenFile, client)
+	web, err := LoadWebOIDCClient(clients.Web.ClientID, clients.Web.RedirectURL, clients.Web.StatusTokenFile, "", client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,8 +147,8 @@ func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.
 	}
 	parse := func(t *testing.T, raw, audience string) jwt.MapClaims {
 		t.Helper()
-		token, err := jwt.Parse(raw, func(*jwt.Token) (any, error) { return &server.desktopJWTSigner.privateKey.PublicKey, nil },
-			jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(server.desktopJWTSigner.issuer), jwt.WithAudience(audience),
+		token, err := jwt.Parse(raw, func(*jwt.Token) (any, error) { return &server.identitySigner.privateKey.PublicKey, nil },
+			jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(server.identitySigner.issuer), jwt.WithAudience(audience),
 			jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithTimeFunc(server.now))
 		if err != nil {
 			t.Fatal("invalid signed token")
@@ -172,7 +172,7 @@ func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.
 	verifier, _ := randomToken()
 	q := url.Values{"client_id": {client}, "redirect_uri": {redirect}, "state": {"state-for-this-attempt"}, "nonce": {"nonce-for-this-attempt"}, "code_challenge": {pkceChallenge(verifier)}, "code_challenge_method": {"S256"}, "response_type": {"code"}, "scope": {"openid profile email"}}
 	discovery := body(t, request("GET", "/.well-known/openid-configuration", nil, "", false), 200)
-	if discovery["issuer"] != server.desktopJWTSigner.issuer {
+	if discovery["issuer"] != server.identitySigner.issuer {
 		t.Fatal("unexpected issuer")
 	}
 	body(t, request("GET", "/oauth2/jwks", nil, "", false), 200)
@@ -313,7 +313,7 @@ func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.
 		verifyAccess := func(response map[string]any, label string) {
 			t.Helper()
 			raw := credential(t, response, "access_token")
-			audience := server.desktopJWTSigner.issuer + "/api/userinfo"
+			audience := server.identitySigner.issuer + "/api/userinfo"
 			access := parse(t, raw, audience)
 			assertTimes(t, access, 5*time.Minute, label)
 			audiences, _ := access.GetAudience()

@@ -16,6 +16,7 @@ const (
 )
 
 type Config struct {
+	OfflineAccessTTL      time.Duration
 	BrandName             string
 	SSOHeaderPrefix       string
 	LegacyHeaderPrefix    string
@@ -33,7 +34,7 @@ type Config struct {
 	GoogleSecret          string
 	GoogleRedirectURL     string
 	SSOBridgeToken        string
-	BotModelTokenFile     string
+	LegacyTokenFile       string
 	DesktopSSOProvider    string
 	DesktopSSOTicketTTL   time.Duration
 	SSOJWTPrivateKeyFile  string
@@ -71,7 +72,12 @@ func FromEnv() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	ttl, err := time.ParseDuration(env("OFFLINE_ACCESS_TOKEN_TTL", env("BOT_MODEL_TOKEN_TTL", "30m")))
+	if err != nil || ttl <= 0 || ttl%time.Second != 0 {
+		return Config{}, errors.New("OFFLINE_ACCESS_TOKEN_TTL must be a positive whole number of seconds")
+	}
 	cfg := Config{
+		OfflineAccessTTL:      ttl,
 		Addr:                  env("APP_ADDR", ":8080"),
 		CookieName:            env("COOKIE_NAME", defaults.CookieName),
 		CookieSecure:          envBool("COOKIE_SECURE", true),
@@ -82,7 +88,7 @@ func FromEnv() (Config, error) {
 		GoogleSecret:          os.Getenv("GOOGLE_CLIENT_SECRET"),
 		GoogleRedirectURL:     os.Getenv("GOOGLE_REDIRECT_URL"),
 		SSOBridgeToken:        os.Getenv("SSO_BRIDGE_TOKEN"),
-		BotModelTokenFile:     strings.TrimSpace(os.Getenv("BOT_MODEL_TOKEN_FILE")),
+		LegacyTokenFile:       strings.TrimSpace(os.Getenv("BOT_MODEL_TOKEN_FILE")),
 		DesktopSSOProvider:    env("DESKTOP_SSO_PROVIDER", "first_party"),
 		DesktopSSOTicketTTL:   envDuration("DESKTOP_SSO_TICKET_TTL", 2*time.Minute),
 		SSOJWTPrivateKeyFile:  strings.TrimSpace(os.Getenv("SSO_JWT_PRIVATE_KEY_FILE")),

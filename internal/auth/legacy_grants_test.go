@@ -7,11 +7,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
-func TestBotModelTokenUsesActiveAccountWithoutWebSession(t *testing.T) {
+func TestLegacyServiceTokenUsesActiveAccountWithoutWebSession(t *testing.T) {
 	store := newMemoryStore()
 	store.users[6] = User{ID: 6, Enabled: true}
 	store.users[7] = User{ID: 7}
@@ -41,7 +42,7 @@ func TestBotModelTokenUsesActiveAccountWithoutWebSession(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg.UsePublicSubject = tc.public
-			server := NewServer(store, ServerOptions{BotModelToken: serviceToken, DesktopJWT: cfg})
+			server := NewServer(store, ServerOptions{OfflineAccessTTL: 12 * time.Minute, LegacyServiceToken: serviceToken, DesktopJWT: cfg})
 			input, _ := json.Marshal(map[string]string{"sub": tc.subject, "bot_id": tc.bot})
 			req := httptest.NewRequest(http.MethodPost, "/api/auth/bot-model-token", bytes.NewReader(input))
 			req.Header.Set("Authorization", "Bearer "+tc.credential)
@@ -57,12 +58,12 @@ func TestBotModelTokenUsesActiveAccountWithoutWebSession(t *testing.T) {
 				AccessToken string `json:"access_token"`
 				ExpiresIn   int    `json:"expires_in"`
 			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.ExpiresIn != 300 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.ExpiresIn != 720 {
 				t.Fatalf("unexpected token response: %v", err)
 			}
 			claims := jwt.MapClaims{}
 			_, err := jwt.ParseWithClaims(out.AccessToken, claims, func(*jwt.Token) (any, error) {
-				return &server.desktopJWTSigner.privateKey.PublicKey, nil
+				return &server.identitySigner.privateKey.PublicKey, nil
 			}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(cfg.Issuer), jwt.WithExpirationRequired())
 			if err != nil {
 				t.Fatalf("verify model token: %v", err)

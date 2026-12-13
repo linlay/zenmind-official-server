@@ -18,11 +18,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/linlay/zenmind-official-server/internal/config"
 	"github.com/linlay/zenmind-official-server/internal/release"
 	"golang.org/x/crypto/bcrypt"
 )
 
 type Server struct {
+	tokenPolicies      map[string]config.TokenPolicy
+	localIDTokenTTL    time.Duration
+	offlineAccessTTL   time.Duration
 	ssoBridgeHeader    string
 	identityHeaders    []string
 	store              Store
@@ -41,10 +45,10 @@ type Server struct {
 	webIDTokenTTL      time.Duration
 	desktopSSOProvider string
 	desktopTicketTTL   time.Duration
-	desktopJWTSigner   *identityJWTSigner
+	identitySigner     *identityJWTSigner
 	webOIDCClient      *WebOIDCClient
 	localGateway       *WebOIDCClient
-	botModelToken      string
+	legacyServiceToken string
 	marketServerURL    string
 	marketProxyToken   string
 	marketJWTAudience  string
@@ -59,6 +63,9 @@ type Server struct {
 }
 
 type ServerOptions struct {
+	TokenPolicies      map[string]config.TokenPolicy
+	LocalIDTokenTTL    time.Duration
+	OfflineAccessTTL   time.Duration
 	SSOHeaderPrefix    string
 	LegacyHeaderPrefix string
 	CookieName         string
@@ -78,7 +85,7 @@ type ServerOptions struct {
 	DesktopJWT         DesktopJWTConfig
 	WebOIDCClient      *WebOIDCClient
 	LocalGateway       *WebOIDCClient
-	BotModelToken      string
+	LegacyServiceToken string
 	MarketServerURL    string
 	MarketProxyToken   string
 	MarketJWTAudience  string
@@ -156,7 +163,13 @@ func NewServer(store Store, opts ServerOptions) *Server {
 			identityHeaders = append(identityHeaders, ns+suffix)
 		}
 	}
+	if opts.OfflineAccessTTL <= 0 {
+		opts.OfflineAccessTTL = 30 * time.Minute
+	}
 	return &Server{
+		tokenPolicies:      opts.TokenPolicies,
+		localIDTokenTTL:    opts.LocalIDTokenTTL,
+		offlineAccessTTL:   opts.OfflineAccessTTL,
 		ssoBridgeHeader:    prefix + "-SSO-Bridge-Token",
 		identityHeaders:    identityHeaders,
 		store:              store,
@@ -175,10 +188,10 @@ func NewServer(store Store, opts ServerOptions) *Server {
 		ssoBridgeToken:     strings.TrimSpace(opts.SSOBridgeToken),
 		desktopSSOProvider: normalizeDesktopSSOProvider(opts.DesktopSSOProvider),
 		desktopTicketTTL:   desktopTicketTTL,
-		desktopJWTSigner:   newIdentityJWTSigner(opts.DesktopJWT),
+		identitySigner:     newIdentityJWTSigner(opts.DesktopJWT),
 		webOIDCClient:      opts.WebOIDCClient,
 		localGateway:       opts.LocalGateway,
-		botModelToken:      opts.BotModelToken,
+		legacyServiceToken: opts.LegacyServiceToken,
 		marketServerURL:    strings.TrimRight(strings.TrimSpace(opts.MarketServerURL), "/"),
 		marketProxyToken:   strings.TrimSpace(opts.MarketProxyToken),
 		marketJWTAudience:  marketJWTAudience,
@@ -227,7 +240,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/csrf", s.csrf)
 	mux.HandleFunc("GET /api/auth/me", s.me)
 	mux.HandleFunc("GET /api/auth/avatar/{version}", s.avatar)
-	mux.HandleFunc("POST /api/auth/bot-model-token", s.issueBotModelToken)
+
+	mux.HandleFunc("POST /api/auth/grants/{action}", s.offlineGrant)
+	s.registerLegacyGrantRoutes(mux)
 	mux.HandleFunc("POST /api/auth/session-status", s.oidcSessionStatus)
 	mux.HandleFunc("GET /api/userinfo", s.userInfo)
 	mux.HandleFunc("GET /api/userinfo/avatar/{version}", s.userInfoAvatar)
@@ -843,7 +858,7 @@ func (s *Server) desktopSsoToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "sso_subject_unavailable", "Unable to resolve the account's token subject.")
 		return
 	}
-	jwtToken, err := s.desktopJWTSigner.issue(user.Role, subject, s.now())
+	jwtToken, err := s.identitySigner.issue(user.Role, subject, s.now())
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "sso_jwt_not_configured", "Desktop SSO JWT signer is not configured.")
 		return
@@ -1026,7 +1041,7 @@ func safeRelativeRedirect(value string) string {
 }
 
 func (s *Server) marketProxy(w http.ResponseWriter, r *http.Request) {
-	if s.marketServerURL == "" || !s.desktopJWTSigner.configured() {
+	if s.marketServerURL == "" || !s.identitySigner.configured() {
 		writeError(w, http.StatusServiceUnavailable, "market_not_configured", "Market proxy is not configured.")
 		return
 	}
@@ -1047,7 +1062,7 @@ func (s *Server) marketProxy(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "sso_subject_unavailable", "Unable to resolve the account's token subject.")
 			return
 		}
-		jwtToken, signErr := s.desktopJWTSigner.issueWithPolicy(
+		jwtToken, signErr := s.identitySigner.issueWithPolicy(
 			identityClaims{
 				Role: &user.Role,
 				marketJWTProfile: &marketJWTProfile{
@@ -1363,12 +1378,16 @@ func isAllowedDesktopCallbackURL(value string) bool {
 }
 
 func buildDesktopCallbackURL(desktopContext desktopOAuthContext, values map[string]string) string {
-	target, err := url.Parse(desktopContext.CallbackURL)
+	return buildOIDCCallbackURL(desktopContext.CallbackURL, desktopContext.DesktopState, values)
+}
+
+func buildOIDCCallbackURL(redirect, state string, values map[string]string) string {
+	target, err := url.Parse(redirect)
 	if err != nil {
-		return desktopContext.CallbackURL
+		return redirect
 	}
 	query := target.Query()
-	query.Set("state", desktopContext.DesktopState)
+	query.Set("state", state)
 	for key, value := range values {
 		if strings.TrimSpace(value) != "" {
 			query.Set(key, value)

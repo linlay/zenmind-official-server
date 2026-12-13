@@ -55,7 +55,7 @@ func TestUserInfoResolvesBothOfficialSubjectFormats(t *testing.T) {
 				"exp": now.Add(time.Minute).Unix(), "name": "Stale name", "email": "stale@example.test",
 			})
 			token.Header["kid"] = cfg.KeyID
-			raw, err := token.SignedString(s.desktopJWTSigner.privateKey)
+			raw, err := token.SignedString(s.identitySigner.privateKey)
 			if err != nil {
 				t.Fatal(err)
 			}

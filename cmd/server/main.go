@@ -34,23 +34,23 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	webOIDCClient, err := auth.LoadWebOIDCClient(oidc.Web.ClientID, oidc.Web.RedirectURL, oidc.Web.StatusTokenFile, oidc.DesktopClientID)
+	webOIDCClient, err := auth.LoadWebOIDCClient(oidc.Web.ClientID, oidc.Web.RedirectURL, oidc.Web.StatusTokenFile, oidc.Web.OfflineGrantTokenFile, oidc.DesktopClientID)
 	if err != nil {
 		return err
 	}
 
-	botModelToken, err := auth.LoadBotModelToken(cfg.BotModelTokenFile)
+	legacyServiceToken, err := auth.LoadLegacyServiceToken(cfg.LegacyTokenFile)
 	if err != nil {
 		return err
 	}
-	if botModelToken != "" && webOIDCClient != nil && botModelToken == webOIDCClient.StatusToken {
-		return errors.New("Bot model and session status credentials must be distinct")
+	if legacyServiceToken != "" && webOIDCClient != nil && (legacyServiceToken == webOIDCClient.StatusToken || legacyServiceToken == webOIDCClient.OfflineGrantToken) {
+		return errors.New("Legacy service, offline grant and session status credentials must be distinct")
 	}
 
 	local, localErr := config.LocalGatewayRegistration()
 	var localGateway *auth.WebOIDCClient
 	if localErr == nil && local.ClientID != "" {
-		localGateway, localErr = auth.LoadLocalGateway(local.ClientID, local.RedirectURL, local.StatusTokenFile, oidc.DesktopClientID, webOIDCClient, botModelToken)
+		localGateway, localErr = auth.LoadLocalGateway(local.ClientID, local.RedirectURL, local.StatusTokenFile, oidc.DesktopClientID, webOIDCClient, legacyServiceToken)
 	}
 	if localErr != nil {
 		log.Print("local gateway OIDC disabled: invalid registration or credential")
@@ -67,6 +67,11 @@ func run() error {
 
 	if err := store.EnsureSchema(ctx); err != nil {
 		return err
+	}
+	if webOIDCClient != nil && webOIDCClient.OfflineGrantToken != "" {
+		if err := store.CheckOfflineGrantSchema(ctx); err != nil {
+			return err
+		}
 	}
 	if err := auth.EnsureInitialAdmin(ctx, store, cfg.InitAdminEmail, cfg.InitAdminPassword); err != nil {
 		return err
@@ -96,12 +101,22 @@ func run() error {
 	}
 	defer updateFiles.Close()
 
+	policies := map[string]config.TokenPolicy{oidc.DesktopClientID: oidc.DesktopPolicy}
+	if webOIDCClient != nil {
+		policies[webOIDCClient.ClientID] = oidc.Web.Policy
+	}
+	if localGateway != nil {
+		policies[localGateway.ClientID] = local.Policy
+	}
 	app := auth.NewServer(store, auth.ServerOptions{
+		TokenPolicies:      policies,
+		LocalIDTokenTTL:    local.IDTokenTTL,
 		SSOHeaderPrefix:    cfg.SSOHeaderPrefix,
 		LegacyHeaderPrefix: cfg.LegacyHeaderPrefix,
 		WebOIDCClient:      webOIDCClient,
 		LocalGateway:       localGateway,
-		BotModelToken:      botModelToken,
+		OfflineAccessTTL:   cfg.OfflineAccessTTL,
+		LegacyServiceToken: legacyServiceToken,
 		DesktopClientID:    oidc.DesktopClientID,
 		DesktopIDTokenTTL:  oidc.DesktopIDTokenTTL,
 		WebIDTokenTTL:      oidc.Web.IDTokenTTL,

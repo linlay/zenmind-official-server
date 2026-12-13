@@ -79,3 +79,15 @@ func TestFromEnvRejectsIncompleteAvatarProxyConfiguration(t *testing.T) {
 		t.Fatal("FromEnv accepted an insecure avatar upstream origin")
 	}
 }
+
+func TestOfflineAccessTTL(t *testing.T) {
+	brandEnv(t)
+	for v, want := range map[string]time.Duration{"": 30 * time.Minute, "45m": 45 * time.Minute, "0s": 0, "-5m": 0, "1.5s": 0, "invalid": 0} {
+		t.Setenv("BOT_MODEL_TOKEN_TTL", "")
+		t.Setenv("OFFLINE_ACCESS_TOKEN_TTL", v)
+		cfg, err := FromEnv()
+		if (err != nil) != (want == 0) || cfg.OfflineAccessTTL != want {
+			t.Errorf("%q: got %v, err=%v", v, cfg.OfflineAccessTTL, err)
+		}
+	}
+}

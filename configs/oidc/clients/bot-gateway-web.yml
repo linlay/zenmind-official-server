@@ -1,6 +1,20 @@
 enabled: false
 client_id: zenmind-gateway
-id_token_ttl: 36h
 redirect_uri: https://bot.zeroer.net/auth/oidc/callback
-# Optional, dedicated to interactive Bot model grants.
 session_status_token_file: ../../secrets/gateway-session-status.key
+allowed_scopes: [openid]
+grant_types:
+  - authorization_code
+  - refresh_token
+  # - urn:ietf:params:oauth:grant-type:token-exchange
+authorization_code_ttl: 2m
+id_token_ttl: 36h
+access_token_ttl: 5m
+# refresh_token_ttl: 24h
+# Enable the exchange grant above and configure the following together.
+# offline_grant_token_file: ../../secrets/gateway-offline-grant.key
+# token_exchange:
+#   scope: models:invoke
+#   audience: zenmind-services
+#   access_token_ttl: 30m
+#   refresh_token_ttl: 720h  # Optional absolute lifetime from enrollment.

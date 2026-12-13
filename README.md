@@ -31,7 +31,7 @@ Go 1.26 backend for the ZenMind official site login flow.
 - `GET /api/auth/sso/session`
 - `GET /api/auth/csrf`
 - `GET /api/auth/me`
-- `POST /api/auth/bot-model-token` issues short-lived Transit Hub tokens to the Gateway for the account bound to a Cloud Bot. See [configuration](configs/README.md).
+- `POST /oauth2/token` handles code redemption, refresh and authorized token exchange according to each [client policy](configs/README.md#oidc-clients).
 - `POST /api/auth/session-status` with a service credential for session-bound web clients
 - `GET /api/userinfo`
 - `GET /api/auth/avatar/{version}`
@@ -52,7 +52,7 @@ Set `BRAND_NAME` in the deployment environment to change the email sender name, 
 
 - Changing the display name leaves cookies, identity headers, token audiences, database names, service addresses and release paths unchanged.
 - Keep `COOKIE_NAME` stable for existing sessions. Coordinate changes to `SSO_HEADER_PREFIX` with nginx. Only the active prefix authenticates bridge requests. The Market proxy removes identity and bridge headers for both the original and active prefixes.
-- `SSO_JWT_AUDIENCES` sets Desktop audiences. With one audience, UserInfo and Bot use it as the shared service audience. With several, set `SSO_SERVICE_AUDIENCE` to one listed value, or include the original shared audience to retain the default. Market has its own audience. The Web OIDC UserInfo audience remains issuer + `/api/userinfo`.
+- `SSO_JWT_AUDIENCES` sets Desktop audiences. With one audience, UserInfo and offline grants use it as the shared service audience. With several, set `SSO_SERVICE_AUDIENCE` to one listed value, or include the original shared audience to retain the default. Market has its own audience. The Web OIDC UserInfo audience remains issuer + `/api/userinfo`.
 - SMTP requires explicit `SMTP_USERNAME` and `SMTP_PASSWORD`. The sender address defaults to the username. Set `SMTP_FROM` if they differ. Deployments relying on the former built-in email address must supply it before rollout.
 - Use `MYSQL_USER`, `MYSQL_DATABASE`, `MARKET_SERVER_URL`, and the release CLI's `SQLITE_DB_PATH` and `RELEASE_ROOT` for deployment overrides. Changing the database name also requires provisioning the matching database.
 
@@ -92,7 +92,7 @@ Required values:
 
 ### OIDC client registration
 
-Set `OIDC_CLIENT_CONFIG_DIR=/configs/oidc/clients` to load client IDs and ID token lifetimes from the [client YAML files](configs/README.md#oidc-clients). The Desktop default is `24h` and the Bot Gateway web default is `36h`. The web client also defines its exact callback and session status token file in YAML. Restart the server to apply configuration changes to newly issued ID tokens.
+Set `OIDC_CLIENT_CONFIG_DIR=/configs/oidc/clients` to load client IDs and ID token lifetimes from the [client YAML files](configs/README.md#oidc-clients). The Desktop default is `24h` and the primary web default is `36h`. The web client also defines its exact callback and session status token file in YAML. Restart the server to apply the new grant permissions and lifetimes. Already signed tokens keep their expiration times.
 
 Existing deployments can leave `OIDC_CLIENT_CONFIG_DIR` unset and continue using `DESKTOP_OIDC_CLIENT_ID`, `DESKTOP_OIDC_ID_TOKEN_TTL`, `WEB_OIDC_CLIENT_ID`, `WEB_OIDC_ID_TOKEN_TTL`, `WEB_OIDC_REDIRECT_URI`, and `OIDC_SESSION_STATUS_TOKEN_FILE`.
 

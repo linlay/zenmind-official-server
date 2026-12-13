@@ -19,7 +19,7 @@ type userInfoClaims struct {
 
 func (s *Server) requireUserInfoUser(w http.ResponseWriter, r *http.Request, avatar bool) (User, string, []string, bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	signer := s.desktopJWTSigner
+	signer := s.identitySigner
 	if !signer.configured() || signer.serviceAudience == "" {
 		writeError(w, http.StatusServiceUnavailable, "sso_jwt_not_configured", "Official sign-in is not configured.")
 		return User{}, "", nil, false

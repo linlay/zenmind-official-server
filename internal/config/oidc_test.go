@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -36,18 +37,21 @@ func TestOIDCClientsFromEnvLoadsShippedYAML(t *testing.T) {
 		t.Fatal("unexpected Desktop configuration or enabled web client")
 	}
 
-	writeOIDCFixture(t, dir, "bot-gateway-web.yml", strings.Replace(string(web), "enabled: false", "enabled: true", 1))
+	writeOIDCFixture(t, dir, "bot-gateway-web.yml", strings.Replace(string(web), "enabled: false", "enabled: true", 1)+"\nmodel_grant_token_file: grant.key\n")
 	clients, err = OIDCClientsFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := WebOIDCRegistration{
-		ClientID:        "zenmind-gateway",
-		IDTokenTTL:      36 * time.Hour,
-		RedirectURL:     "https://bot.zeroer.net/auth/oidc/callback",
-		StatusTokenFile: filepath.Join(dir, "..", "..", "secrets", "gateway-session-status.key"),
+		ClientID:              "zenmind-gateway",
+		IDTokenTTL:            36 * time.Hour,
+		RedirectURL:           "https://bot.zeroer.net/auth/oidc/callback",
+		OfflineGrantTokenFile: filepath.Join(dir, "grant.key"),
+		StatusTokenFile:       filepath.Join(dir, "..", "..", "secrets", "gateway-session-status.key"),
 	}
-	if clients.Web != want {
+	codeTTL, accessTTL := 2*time.Minute, 5*time.Minute
+	want.Policy = TokenPolicy{AllowedScopes: []string{"openid"}, GrantTypes: []string{"authorization_code", "refresh_token"}, CodeTTL: &codeTTL, AccessTTL: &accessTTL}
+	if !reflect.DeepEqual(clients.Web, want) {
 		t.Fatalf("unexpected web registration: %+v", clients.Web)
 	}
 }
@@ -110,5 +114,43 @@ func writeOIDCFixture(t *testing.T, dir, name, contents string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOfflineClientPolicy(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("OIDC_CLIENT_CONFIG_DIR", dir)
+	writeOIDCFixture(t, dir, "desktop.yml", "client_id: native\n")
+	write := func(extra string) (OIDCClients, error) {
+		writeOIDCFixture(t, dir, "bot-gateway-web.yml", "client_id: client-a\nenabled: true\n"+extra)
+		return OIDCClientsFromEnv()
+	}
+	example := `grant_types: [authorization_code, refresh_token, urn:ietf:params:oauth:grant-type:token-exchange]
+offline_grant_token_file: offline.key
+refresh_token_ttl: 72h
+token_exchange:
+  scope: tasks:execute
+  audience: service-a
+  access_token_ttl: 17m
+  refresh_token_ttl: 720h
+`
+	clients, err := write(example)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := clients.Web.Policy
+	if p.Exchange == nil || *p.Exchange.AccessTTL != 17*time.Minute || *p.Exchange.RefreshTTL != 720*time.Hour || *p.RefreshTTL != 72*time.Hour || !p.Allows(TokenExchangeGrant) || clients.Web.OfflineGrantTokenFile != filepath.Join(dir, "offline.key") {
+		t.Fatal("policy not loaded")
+	}
+	for _, bad := range []string{
+		"allowed_scopes: [openid, profile]\n", "service_scopes: [market]\n", "access_token_ttl: 0s\n", "grant_types: []\n", "grant_types: [password]\n",
+		strings.Replace(example, "720h", "-1s", 1),
+		strings.Replace(example, "offline_grant_token_file: offline.key", "", 1),
+		strings.Replace(example, ", urn:ietf:params:oauth:grant-type:token-exchange", "", 1),
+		strings.Replace(example, "service-a", "service-a,other", 1),
+	} {
+		if _, err = write(bad); err == nil {
+			t.Fatalf("invalid policy accepted: %s", bad)
+		}
 	}
 }

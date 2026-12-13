@@ -22,7 +22,7 @@ func legacyJWTSubject(userID int64) string {
 }
 
 func (s *Server) jwtSubject(ctx context.Context, userID int64) (string, error) {
-	if s.desktopJWTSigner.usePublicSubject {
+	if s.identitySigner.usePublicSubject {
 		return s.store.PublicSubjectForUser(ctx, userID)
 	}
 	return legacyJWTSubject(userID), nil
