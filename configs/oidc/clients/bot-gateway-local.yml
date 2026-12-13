@@ -1,2 +1,4 @@
 enabled: false
+client_id: gateway-local
+redirect_uri: http://127.0.0.1:18089/auth/oidc/callback
 session_status_token_file: ../../secrets/gateway-local-session-status.key

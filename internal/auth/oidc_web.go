@@ -49,23 +49,22 @@ func LoadWebOIDCClient(clientID, redirectURL, tokenFile, desktopClientID string)
 	return &WebOIDCClient{ClientID: clientID, RedirectURL: redirectURL, StatusToken: status}, nil
 }
 
-func LoadLocalGateway(file, desktopID string, primary *WebOIDCClient, modelToken string) (*WebOIDCClient, error) {
-	if file == "" {
-		return nil, nil
+func LoadLocalGateway(id, callback, file, desktopID string, primary *WebOIDCClient, modelToken string) (*WebOIDCClient, error) {
+	endpoint, err := url.Parse(callback)
+	if err != nil || !net.ParseIP(endpoint.Hostname()).IsLoopback() || endpoint.Port() == "" {
+		return nil, errors.New("local gateway requires a loopback callback with an explicit port")
 	}
-	const id = "zenmind-gateway-local"
-	const callback = "http://127.0.0.1:18089/auth/oidc/callback"
-	if desktopID == id || (primary != nil && (primary.ClientID == id || primary.RedirectURL == callback)) {
+	if primary != nil && (primary.ClientID == id || primary.RedirectURL == callback) {
 		return nil, errors.New("local gateway conflicts with an existing registration")
 	}
-	token, err := readOIDCServiceToken(file)
+	client, err := LoadWebOIDCClient(id, callback, file, desktopID)
 	if err != nil {
 		return nil, err
 	}
-	if token == modelToken || (primary != nil && token == primary.StatusToken) {
+	if client.StatusToken == modelToken || (primary != nil && client.StatusToken == primary.StatusToken) {
 		return nil, errors.New("local gateway requires a distinct credential")
 	}
-	return &WebOIDCClient{ClientID: id, RedirectURL: callback, StatusToken: token}, nil
+	return client, nil
 }
 
 func (client *WebOIDCClient) acceptsCredential(token string) bool {

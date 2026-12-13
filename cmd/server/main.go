@@ -44,10 +44,10 @@ func run() error {
 		return errors.New("Bot model and session status credentials must be distinct")
 	}
 
-	localFile, localErr := config.LocalGatewayTokenFile()
+	local, localErr := config.LocalGatewayRegistration()
 	var localGateway *auth.WebOIDCClient
-	if localErr == nil {
-		localGateway, localErr = auth.LoadLocalGateway(localFile, oidc.DesktopClientID, webOIDCClient, botModelToken)
+	if localErr == nil && local.ClientID != "" {
+		localGateway, localErr = auth.LoadLocalGateway(local.ClientID, local.RedirectURL, local.StatusTokenFile, oidc.DesktopClientID, webOIDCClient, botModelToken)
 	}
 	if localErr != nil {
 		log.Print("local gateway OIDC disabled: invalid registration or credential")

@@ -9,25 +9,29 @@ import (
 )
 
 func TestLocalGatewayRegistration(t *testing.T) {
-	primary := &WebOIDCClient{ClientID: "zenmind-gateway", RedirectURL: "https://bot.example.test/auth/oidc/callback", StatusToken: strings.Repeat("p", 32)}
+	primary := &WebOIDCClient{ClientID: "fixture-primary", RedirectURL: "https://bot.example.test/auth/oidc/callback", StatusToken: strings.Repeat("p", 32)}
 	file := filepath.Join(t.TempDir(), "local.key")
 	secret := strings.Repeat("l", 32)
 	if err := os.WriteFile(file, []byte(secret), 0600); err != nil {
 		t.Fatal(err)
 	}
-	local, err := LoadLocalGateway(file, "desktop", primary, "")
+	const id, callback = "fixture-secondary", "http://127.0.0.1:39111/fixture/callback"
+	local, err := LoadLocalGateway(id, callback, file, "desktop", primary, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadLocalGateway(file, local.ClientID, primary, ""); err == nil {
+	if _, err := LoadLocalGateway(id, "https://example.test:443/callback", file, "desktop", primary, ""); err == nil {
+		t.Fatal("accepted non-loopback callback")
+	}
+	if _, err := LoadLocalGateway(id, callback, file, local.ClientID, primary, ""); err == nil {
 		t.Fatal("accepted duplicate desktop ID")
 	}
-	if _, err := LoadLocalGateway(file, "desktop", primary, secret); err == nil {
+	if _, err := LoadLocalGateway(id, callback, file, "desktop", primary, secret); err == nil {
 		t.Fatal("accepted model credential")
 	}
 	duplicate := *primary
 	duplicate.StatusToken = secret
-	if _, err := LoadLocalGateway(file, "desktop", &duplicate, ""); err == nil {
+	if _, err := LoadLocalGateway(id, callback, file, "desktop", &duplicate, ""); err == nil {
 		t.Fatal("accepted primary credential")
 	}
 	for _, enabled := range []bool{false, true, false} {

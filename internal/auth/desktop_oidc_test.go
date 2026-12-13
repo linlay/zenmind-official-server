@@ -94,7 +94,7 @@ func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.
 	if err != nil {
 		t.Fatal(err)
 	}
-	local := &WebOIDCClient{ClientID: "zenmind-gateway-local", RedirectURL: "http://127.0.0.1:18089/auth/oidc/callback", StatusToken: localToken}
+	local := &WebOIDCClient{ClientID: "fixture-secondary", RedirectURL: "http://127.0.0.1:39111/fixture/callback", StatusToken: localToken}
 	server := NewServer(store, ServerOptions{
 		LocalGateway:      local,
 		DesktopClientID:   client,

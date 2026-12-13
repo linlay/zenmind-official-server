@@ -31,36 +31,42 @@ type WebOIDCRegistration struct {
 	IDTokenTTL      time.Duration
 }
 
-func LocalGatewayTokenFile() (string, error) {
+func LocalGatewayRegistration() (WebOIDCRegistration, error) {
 	dir := strings.TrimSpace(os.Getenv("OIDC_CLIENT_CONFIG_DIR"))
+	var local WebOIDCRegistration
 	if dir == "" {
 		if os.Getenv("LOCAL_GATEWAY_OIDC_ENABLED") != "true" {
-			return "", nil
+			return local, nil
 		}
-		path := strings.TrimSpace(os.Getenv("LOCAL_GATEWAY_STATUS_TOKEN_FILE"))
-		if !filepath.IsAbs(path) {
-			return "", errors.New("LOCAL_GATEWAY_STATUS_TOKEN_FILE requires an absolute path")
+		local.ClientID = os.Getenv("LOCAL_GATEWAY_CLIENT_ID")
+		local.RedirectURL = os.Getenv("LOCAL_GATEWAY_REDIRECT_URI")
+		local.StatusTokenFile = os.Getenv("LOCAL_GATEWAY_STATUS_TOKEN_FILE")
+		if !filepath.IsAbs(local.StatusTokenFile) {
+			return WebOIDCRegistration{}, errors.New("LOCAL_GATEWAY_STATUS_TOKEN_FILE requires an absolute path")
 		}
-		return path, nil
+	} else {
+		var file struct {
+			Enabled     bool   `yaml:"enabled"`
+			ClientID    string `yaml:"client_id"`
+			RedirectURL string `yaml:"redirect_uri"`
+			TokenFile   string `yaml:"session_status_token_file"`
+		}
+		err := readOIDCClientFile(filepath.Join(dir, "bot-gateway-local.yml"), &file)
+		if errors.Is(err, os.ErrNotExist) || (err == nil && !file.Enabled) {
+			return local, nil
+		}
+		if err != nil {
+			return local, err
+		}
+		local.ClientID, local.RedirectURL, local.StatusTokenFile = file.ClientID, file.RedirectURL, file.TokenFile
+		if local.StatusTokenFile != "" && !filepath.IsAbs(local.StatusTokenFile) {
+			local.StatusTokenFile = filepath.Join(dir, local.StatusTokenFile)
+		}
 	}
-	var local struct {
-		Enabled   bool   `yaml:"enabled"`
-		TokenFile string `yaml:"session_status_token_file"`
+	if local.ClientID == "" || local.RedirectURL == "" || local.StatusTokenFile == "" {
+		return WebOIDCRegistration{}, errors.New("local gateway requires client_id, redirect_uri and session_status_token_file")
 	}
-	err := readOIDCClientFile(filepath.Join(dir, "bot-gateway-local.yml"), &local)
-	if errors.Is(err, os.ErrNotExist) || (err == nil && !local.Enabled) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(local.TokenFile) == "" {
-		return "", errors.New("local gateway requires a dedicated session_status_token_file")
-	}
-	if !filepath.IsAbs(local.TokenFile) {
-		return filepath.Join(dir, local.TokenFile), nil
-	}
-	return local.TokenFile, nil
+	return local, nil
 }
 
 func OIDCClientsFromEnv() (OIDCClients, error) {
