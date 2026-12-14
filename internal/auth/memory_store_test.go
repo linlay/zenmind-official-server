@@ -507,3 +507,8 @@ func (s *memoryStore) SavePassword(_ context.Context, u User, hash string) (User
 	}
 	return u, nil
 }
+
+func (s *memoryStore) VerifiedEmail(_ context.Context, id int64, email string) (bool, error) {
+	u := s.users[id]
+	return u.AuthProvider == "email_code" && u.Email == email, nil
+}

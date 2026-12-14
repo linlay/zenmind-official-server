@@ -2,7 +2,7 @@ enabled: false
 client_id: zenmind-gateway
 redirect_uri: https://bot.zeroer.net/auth/oidc/callback
 session_status_token_file: ../../secrets/gateway-session-status.key
-allowed_scopes: [openid]
+allowed_scopes: [openid, email]
 grant_types:
   - authorization_code
   - refresh_token

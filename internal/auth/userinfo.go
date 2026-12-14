@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -75,13 +76,21 @@ func (s *Server) userInfo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	profile := map[string]string{"sub": subject}
+	profile := map[string]any{"sub": subject}
 	if slices.Contains(scopes, "profile") {
 		profile["name"] = user.DisplayName
 		profile["picture"] = s.avatarProxy.publicURLAt(user, userInfoAvatarPath)
 	}
 	if slices.Contains(scopes, "email") || !slices.Contains(scopes, "openid") {
 		profile["email"] = user.Email
+	}
+	if slices.Contains(scopes, "email") {
+		verified, err := s.store.VerifiedEmail(r.Context(), user.ID, user.Email)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "server_error", "Unable to verify email.")
+			return
+		}
+		profile["email_verified"] = verified
 	}
 	writeJSON(w, http.StatusOK, profile)
 }
@@ -92,4 +101,21 @@ func (s *Server) userInfoAvatar(w http.ResponseWriter, r *http.Request) {
 	if ok {
 		s.avatarProxy.serve(w, r, user, r.PathValue("version"))
 	}
+}
+
+// A profile email alone is not proof of ownership. Check the current address
+// and the verified identity together, rejecting ambiguous legacy accounts.
+func (s *MySQLStore) VerifiedEmail(ctx context.Context, userID int64, email string) (bool, error) {
+	email = normalizeEmail(email)
+	if !validEmail(email) {
+		return false, nil
+	}
+	var verified bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM auth_user u JOIN auth_identity i ON i.USER_ID_=u.ID_
+		WHERE u.ID_=? AND u.ENABLED_=1 AND BINARY LOWER(TRIM(u.EMAIL_))=BINARY ?
+		AND i.EMAIL_VERIFIED_=1 AND BINARY LOWER(TRIM(i.EMAIL_))=BINARY ?
+		AND NOT EXISTS (SELECT 1 FROM auth_user other WHERE other.EMAIL_=u.EMAIL_ AND other.ID_<>u.ID_)
+	)`, userID, email, email).Scan(&verified)
+	return verified, err
 }

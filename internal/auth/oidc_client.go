@@ -160,7 +160,7 @@ func (s *Server) loginScopes(client string) []string {
 		return configured
 	}
 	if s.isWebClient(client) {
-		return []string{"openid"}
+		return []string{"openid", "email"}
 	}
 	return []string{"openid", "profile", "email"}
 }

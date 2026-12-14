@@ -23,6 +23,7 @@ var oidcSessionHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
 const webOIDCCodeSchema = `CREATE TABLE IF NOT EXISTS auth_oidc_web_code (
 	CODE_HASH_ CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
 	NONCE_ VARBINARY(255) NOT NULL,
+	SCOPE_ VARCHAR(255) NOT NULL DEFAULT 'openid',
 	SESSION_HASH_ CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
 	EXPIRES_AT_ DATETIME(3) NOT NULL,
 	INDEX IDX_OIDC_WEB_CODE_EXPIRY (EXPIRES_AT_)
@@ -100,7 +101,7 @@ func readOIDCServiceToken(tokenFile string) (string, error) {
 	return string(raw), nil
 }
 
-type webOIDCGrant struct{ Session, Nonce string }
+type webOIDCGrant struct{ Session, Nonce, Scope string }
 
 type webOIDCCodeStore interface {
 	saveWebOIDCCode(context.Context, string, webOIDCGrant, time.Time, time.Time) error
@@ -111,7 +112,7 @@ func (s *MySQLStore) saveWebOIDCCode(ctx context.Context, code string, grant web
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM auth_oidc_web_code WHERE EXPIRES_AT_ <= ?`, now); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO auth_oidc_web_code (CODE_HASH_, SESSION_HASH_, NONCE_, EXPIRES_AT_) VALUES (?, ?, ?, ?)`, code, grant.Session, grant.Nonce, expiry)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO auth_oidc_web_code (CODE_HASH_, SESSION_HASH_, NONCE_, SCOPE_, EXPIRES_AT_) VALUES (?, ?, ?, ?, ?)`, code, grant.Session, grant.Nonce, grant.Scope, expiry)
 	return err
 }
 
@@ -122,7 +123,7 @@ func (s *MySQLStore) consumeWebOIDCCode(ctx context.Context, code string, now ti
 	}
 	defer tx.Rollback()
 	var grant webOIDCGrant
-	err = tx.QueryRowContext(ctx, `SELECT SESSION_HASH_, NONCE_ FROM auth_oidc_web_code WHERE CODE_HASH_ = ? AND EXPIRES_AT_ > ? FOR UPDATE`, code, now).Scan(&grant.Session, &grant.Nonce)
+	err = tx.QueryRowContext(ctx, `SELECT SESSION_HASH_, NONCE_, SCOPE_ FROM auth_oidc_web_code WHERE CODE_HASH_ = ? AND EXPIRES_AT_ > ? FOR UPDATE`, code, now).Scan(&grant.Session, &grant.Nonce, &grant.Scope)
 	if errors.Is(err, sql.ErrNoRows) {
 		return webOIDCGrant{}, ErrNotFound
 	}
@@ -175,7 +176,7 @@ func (s *Server) oidcSessionStatus(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Session status is unavailable.")
 }
 
-func (s *Server) saveWebGrant(r *http.Request, client, hash, nonce string, now time.Time) error {
+func (s *Server) saveWebGrant(r *http.Request, client, hash, nonce, scope string, now time.Time) error {
 	codes, ok := s.store.(webOIDCCodeStore)
 	if !ok {
 		return errors.New("web grant store unavailable")
@@ -184,7 +185,7 @@ func (s *Server) saveWebGrant(r *http.Request, client, hash, nonce string, now t
 	if err != nil {
 		return err
 	}
-	return codes.saveWebOIDCCode(r.Context(), hash, webOIDCGrant{Session: tokenHash(cookie), Nonce: nonce}, now, now.Add(s.codeTTL(client)))
+	return codes.saveWebOIDCCode(r.Context(), hash, webOIDCGrant{Session: tokenHash(cookie), Nonce: nonce, Scope: scope}, now, now.Add(s.codeTTL(client)))
 }
 
 func (s *Server) prepareWebOIDCGrant(r *http.Request, client string, grants oidcGrantStore, hash string, now time.Time) error {
@@ -205,5 +206,5 @@ func (s *Server) prepareWebOIDCGrant(r *http.Request, client string, grants oidc
 	if err != nil {
 		return err
 	}
-	return grants.createOIDCGrant(ctx, hash, oidcGrant{UserID: user.ID, Subject: sub, Nonce: code.Nonce, Scope: "openid", SessionHash: code.Session}, now, now.Add(s.codeTTL(client)))
+	return grants.createOIDCGrant(ctx, hash, oidcGrant{UserID: user.ID, Subject: sub, Nonce: code.Nonce, Scope: code.Scope, SessionHash: code.Session}, now, now.Add(s.codeTTL(client)))
 }

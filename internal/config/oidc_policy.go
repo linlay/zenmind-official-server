@@ -41,7 +41,7 @@ func (p TokenPolicy) validate(native, offline bool) error {
 		return errors.New("allowed_scopes must include openid")
 	}
 	for i, scope := range p.AllowedScopes {
-		if (scope != "openid" && !(native && (scope == "email" || scope == "profile"))) || slices.Contains(p.AllowedScopes[:i], scope) {
+		if (scope != "openid" && scope != "email" && !(native && scope == "profile")) || slices.Contains(p.AllowedScopes[:i], scope) {
 			return fmt.Errorf("invalid or duplicate OIDC scope %q", scope)
 		}
 	}

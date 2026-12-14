@@ -28,7 +28,7 @@ Each registration controls the allowed grant types and token lifetimes for its `
 | YAML field | Behavior when omitted |
 | --- | --- |
 | `grant_types` | Authorization code and refresh. A primary Web client with the existing dedicated offline credential also retains token exchange. An explicit list replaces these defaults. |
-| `allowed_scopes` | Native clients can request `openid`, `profile`, and `email`. Web clients use `openid`. The issuer checks this list again on refresh. |
+| `allowed_scopes` | Native clients can request `openid`, `profile`, and `email`. Gateway web clients can request `openid email` for verified mailbox binding. The issuer checks this list again on refresh. |
 | `service_scopes` | Native OIDC tokens include `market`, `tunnel`, `kanban` and `im`. Use a subset or an empty list to reduce these permissions. |
 | `authorization_code_ttl` | Inherits `DESKTOP_SSO_TICKET_TTL`, normally 2 minutes. |
 | `id_token_ttl` | Native 24 hours, primary Web 36 hours. Local Web inherits the primary Web lifetime. |

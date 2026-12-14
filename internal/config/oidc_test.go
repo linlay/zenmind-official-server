@@ -50,7 +50,7 @@ func TestOIDCClientsFromEnvLoadsShippedYAML(t *testing.T) {
 		StatusTokenFile:       filepath.Join(dir, "..", "..", "secrets", "gateway-session-status.key"),
 	}
 	codeTTL, accessTTL := 2*time.Minute, 5*time.Minute
-	want.Policy = TokenPolicy{AllowedScopes: []string{"openid"}, GrantTypes: []string{"authorization_code", "refresh_token"}, CodeTTL: &codeTTL, AccessTTL: &accessTTL}
+	want.Policy = TokenPolicy{AllowedScopes: []string{"openid", "email"}, GrantTypes: []string{"authorization_code", "refresh_token"}, CodeTTL: &codeTTL, AccessTTL: &accessTTL}
 	if !reflect.DeepEqual(clients.Web, want) {
 		t.Fatalf("unexpected web registration: %+v", clients.Web)
 	}

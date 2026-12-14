@@ -121,7 +121,7 @@ func (s *Server) oidcAuthorize(w http.ResponseWriter, r *http.Request) {
 		hash := oidcCodeHash(code, client, redirect, q.Get("code_challenge"))
 		now := s.now().UTC()
 		if web {
-			err = s.saveWebGrant(r, client, hash, nonce, now)
+			err = s.saveWebGrant(r, client, hash, nonce, strings.Join(scopes, " "), now)
 		} else {
 			err = s.saveNativeGrant(r, hash, user.ID, nonce, strings.Join(scopes, " "), now)
 		}

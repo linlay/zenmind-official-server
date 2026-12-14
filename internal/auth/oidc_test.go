@@ -90,6 +90,33 @@ func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("verified mailbox ownership", func(t *testing.T) {
+		assertVerified := func(address string, want bool) {
+			t.Helper()
+			verified, err := store.VerifiedEmail(t.Context(), user.ID, address)
+			if err != nil || verified != want {
+				t.Fatalf("verified=%v want=%v err=%v", verified, want, err)
+			}
+		}
+		assertVerified(email, true)
+		assertVerified("other-"+email, false)
+		if _, err := store.db.Exec("UPDATE auth_identity SET EMAIL_VERIFIED_=0 WHERE USER_ID_=?", user.ID); err != nil {
+			t.Fatal(err)
+		}
+		assertVerified(email, false)
+		if _, err := store.db.Exec("UPDATE auth_identity SET EMAIL_VERIFIED_=1 WHERE USER_ID_=?", user.ID); err != nil {
+			t.Fatal(err)
+		}
+		duplicate, err := store.UpsertAuthentikUser(t.Context(), AuthentikIdentity{Subject: tag, Email: email}, "127.0.0.1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertVerified(email, false)
+		if _, err := store.db.Exec("DELETE FROM auth_user WHERE ID_=?", duplicate.ID); err != nil {
+			t.Fatal(err)
+		}
+		assertVerified(email, true)
+	})
 	localToken, err := randomToken()
 	if err != nil {
 		t.Fatal(err)
@@ -323,6 +350,14 @@ func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.
 			}
 		}
 		verifyAccess(result, "Web login access token")
+		params.Set("scope", "openid email")
+		emailGrant := exchange(webCode(), verifier, 200)
+		for _, grant := range []map[string]any{emailGrant, refresh(t, web.ClientID, credential(t, emailGrant, "refresh_token"), 200)} {
+			info := body(t, request("GET", "/api/userinfo", nil, credential(t, grant, "access_token"), false), 200)
+			if len(info) != 3 || info["sub"] != sub || info["email"] != email || info["email_verified"] != true {
+				t.Fatal("web email grant did not return the verified mailbox")
+			}
+		}
 		params.Set("scope", "openid models:invoke")
 		loc, err := url.Parse(authorize(true).Header().Get("Location"))
 		if err != nil || loc.Query().Get("error") != "invalid_scope" {

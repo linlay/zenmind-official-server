@@ -92,6 +92,7 @@ type Store interface {
 	FindPasswordUser(context.Context, string) (User, error)
 	SavePassword(context.Context, User, string) (User, error)
 	FindUserByID(ctx context.Context, userID int64) (User, error)
+	VerifiedEmail(ctx context.Context, userID int64, email string) (bool, error)
 	FindUserByPublicSubject(ctx context.Context, subject string) (User, error)
 	PublicSubjectForUser(ctx context.Context, userID int64) (string, error)
 	FindUserBySession(ctx context.Context, tokenHash string, now time.Time) (User, error)
@@ -265,6 +266,7 @@ func (s *MySQLStore) EnsureSchema(ctx context.Context) error {
 		}
 	}
 	for _, migration := range []string{
+		`ALTER TABLE auth_oidc_web_code ADD COLUMN SCOPE_ VARCHAR(255) NOT NULL DEFAULT 'openid'`,
 		`ALTER TABLE auth_session ADD COLUMN CSRF_TOKEN_ VARCHAR(64) NOT NULL DEFAULT '' AFTER TOKEN_HASH_`,
 		`ALTER TABLE auth_desktop_grant ADD COLUMN SESSION_HASH_ CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT ''`,
 	} {
