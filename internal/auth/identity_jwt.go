@@ -13,23 +13,22 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-const desktopBusinessScope = "market tunnel kanban im"
-const desktopSsoScope = "profile " + desktopBusinessScope
-
 var errDesktopJWTNotConfigured = errors.New("desktop SSO JWT signer is not configured")
 
 type DesktopJWTConfig struct {
-	ServiceAudience  string
-	PrivateKeyFile   string
-	PrivateKeyPEM    string
-	Issuer           string
-	Audiences        []string
-	UsePublicSubject bool
-	KeyID            string
-	TTL              time.Duration
+	SessionServiceScopes []string
+	ServiceAudience      string
+	PrivateKeyFile       string
+	PrivateKeyPEM        string
+	Issuer               string
+	Audiences            []string
+	UsePublicSubject     bool
+	KeyID                string
+	TTL                  time.Duration
 }
 
 type identityJWTSigner struct {
+	sessionScope     string
 	serviceAudience  string
 	privateKey       *rsa.PrivateKey
 	issuer           string
@@ -69,6 +68,7 @@ func newIdentityJWTSigner(config DesktopJWTConfig) *identityJWTSigner {
 		ttl = 12 * time.Hour
 	}
 	signer := &identityJWTSigner{
+		sessionScope:     strings.Join(append([]string{"profile"}, config.SessionServiceScopes...), " "),
 		serviceAudience:  config.ServiceAudience,
 		issuer:           strings.TrimSpace(config.Issuer),
 		audiences:        normalizeJWTAudiences(config.Audiences),
@@ -151,7 +151,7 @@ func (s *identityJWTSigner) issue(role, subject string, now time.Time) (identity
 	if role != "" && role != "user" {
 		claims.Role = &role
 	}
-	return s.issueWithPolicy(claims, subject, now, s.audiences, desktopSsoScope, s.ttl)
+	return s.issueWithPolicy(claims, subject, now, s.audiences, s.sessionScope, s.ttl)
 }
 
 func (s *identityJWTSigner) issueWithPolicy(

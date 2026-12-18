@@ -1,0 +1,50 @@
+# Loaded at startup. Keep credentials in the environment or mounted secret files.
+name: ZenMind
+cookie_name: zenmind_session
+header_prefix: X-ZenMind
+# Strip these old headers when proxying. Never accept them for bridge login.
+legacy_header_prefix: X-ZenMind
+service_audience: zenmind-services
+mysql_user: zenmind
+mysql_database: zenmind_website
+market_server_url: http://zenmind-market-server:8088
+market_api_path: /api
+market_audience: market
+market_scope: market
+trusted_proxy_cidrs: [172.20.0.0/16]
+auth_login_url: /login
+auth_success_url: http://localhost:5173/login
+auth_failure_url: http://localhost:5173/login
+smtp_host: smtp.gmail.com
+
+login:
+  email_code_ttl: 10m
+  oauth_state_ttl: 10m
+  admin_login: {requests: 5, window: 15m}
+  email_send_address: {requests: 3, window: 15m}
+  email_send_ip: {requests: 10, window: 15m}
+  email_verify: {requests: 10, window: 15m}
+  password_ip: {requests: 50, window: 15m}
+  password_address: {requests: 10, window: 15m}
+  google_start: {requests: 30, window: 15m}
+  web_authorize: {requests: 30, window: 1m}
+
+access:
+  native_callback_path: /api/auth/oidc/callback
+  allowed_service_scopes: [market, tunnel, kanban, im]
+  # Omitted native service_scopes inherit this list. Explicit [] grants none.
+  native_service_scopes: [market, tunnel, kanban, im]
+  # Separate website session exchange used by mobile clients.
+  session_service_scopes: [market, tunnel, kanban, im]
+
+release:
+  db: /docker/zenmind-official-server/data/data.sqlite
+  root: /docker/zenmind-releases
+  directory: desktop
+  public_base: /install/releases/desktop
+  installer_keys: [windows, mac]
+  artifact_extensions:
+    darwin-arm64: .zip
+    darwin-x64: .zip
+    win32-arm64: .exe
+    win32-x64: .exe

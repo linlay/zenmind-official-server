@@ -48,11 +48,16 @@ The profile uses `user.hasPassword` from /api/auth/me. Password operations norma
 
 ## Branding and compatibility
 
-Set `BRAND_NAME` in the deployment environment to change the email sender name, verification and password messages, startup log and avatar proxy User-Agent. Restart the process after changing environment variables (recreate the Compose container). Existing installations inherit defaults embedded from [brand.yaml](internal/config/brand.yaml) at build time. Overriding them via environment variables requires no rebuild.
+The API, subject mapping tool and release CLI read [configs/brand.yaml](configs/brand.yaml) at startup. **Before upgrading**, copy this file into the mounted configuration directory if you maintain it separately. The container reads `/configs/brand.yaml`. A host process started at the repository root reads `configs/brand.yaml`. Set `BRAND_CONFIG_FILE` to select another complete file. Missing files, unknown fields and multiple YAML documents cause startup to fail.
+
+Nonempty environment overrides take precedence over their YAML settings. Check existing `.env` values before switching files. Restart the process after edits and recreate Compose containers after environment changes. No backend rebuild is needed. Keep passwords, tokens and key material outside this file.
+
+- Change `name` or set `BRAND_NAME` for the sender name, email content, startup log and avatar proxy User-Agent. The website has a separate build-time brand in `src/content/site.js`.
 
 - Changing the display name leaves cookies, identity headers, token audiences, database names, service addresses and release paths unchanged.
-- Keep `COOKIE_NAME` stable for existing sessions. Coordinate changes to `SSO_HEADER_PREFIX` with nginx. Only the active prefix authenticates bridge requests. The Market proxy removes identity and bridge headers for both the original and active prefixes.
-- `SSO_JWT_AUDIENCES` sets Desktop audiences. With one audience, UserInfo uses it as the shared service audience. Each offline exchange has its own explicit audience in YAML. With several, set `SSO_SERVICE_AUDIENCE` to one listed value, or include the original shared audience to retain the default. Market has its own audience. The Web OIDC UserInfo audience remains issuer + `/api/userinfo`.
+- Keep `COOKIE_NAME` stable for existing sessions. Coordinate changes to `SSO_HEADER_PREFIX` with nginx. Only the active prefix authenticates bridge requests. Set `legacy_header_prefix` or `SSO_LEGACY_HEADER_PREFIX` to the previous prefix during a migration. The Market proxy strips identity and bridge headers for both prefixes.
+- `SSO_JWT_AUDIENCES` sets Desktop audiences. With one audience, UserInfo uses it as the shared service audience. Each offline exchange has its own explicit audience in YAML. With several, set `SSO_SERVICE_AUDIENCE` to one listed value, or include the configured `service_audience` to retain the default. Market has its own audience. The Web OIDC UserInfo audience remains issuer + `/api/userinfo`.
+- See [deployment and client configuration](configs/README.md) for login limits, native and session permissions, callback paths and the independent Market scope.
 - SMTP requires explicit `SMTP_USERNAME` and `SMTP_PASSWORD`. The sender address defaults to the username. Set `SMTP_FROM` if they differ. Deployments relying on the former built-in email address must supply it before rollout.
 - Use `MYSQL_USER`, `MYSQL_DATABASE`, `MARKET_SERVER_URL`, and the release CLI's `SQLITE_DB_PATH` and `RELEASE_ROOT` for deployment overrides. Changing the database name also requires provisioning the matching database.
 
@@ -66,13 +71,13 @@ cp .env.example .env
 
 Configuration and runtime files are split by responsibility:
 
-- `.env` is the main local and deployment configuration entrypoint; it is not committed.
-- `configs/` stores OIDC client registrations and deployment-provided key files.
+- Compose loads deployment variables from the untracked `.env` file. For a host process export the variables in your shell.
+- `configs/` stores the brand file, OIDC client registrations and deployment-provided key files.
 - `data/` stores runtime data only, such as the SQLite site data store and WAL files.
 
-Required values:
+### Deployment settings and overrides
 
-- `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`
+- `DATABASE_URL` or `MYSQL_PASSWORD` with `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE` and `MYSQL_USER`
 - `INIT_ADMIN_EMAIL`, `INIT_ADMIN_PASSWORD`
 - `COOKIE_NAME`, `COOKIE_SECURE`, `SESSION_TTL`
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URL`
@@ -80,11 +85,11 @@ Required values:
 - `OIDC_CLIENT_CONFIG_DIR` pointing to the directory of YAML client registrations
 - `DESKTOP_SSO_PROVIDER`, defaulting to `first_party`
 - `DESKTOP_SSO_TICKET_TTL`, defaulting to `2m`
-- `SSO_JWT_PRIVATE_KEY_FILE` or `SSO_JWT_PRIVATE_KEY_PEM`, plus explicit `SSO_JWT_ISSUER`, for Desktop and Market gateway JWT signing. The default file path is `/configs/secrets/zenmind-sso-jwt-private.pem` in the container.
-- `SSO_JWT_AUDIENCES` defaults to `zenmind-services`. `SSO_JWT_TTL` sets the Desktop business JWT lifetime and defaults to `12h`. `SSO_JWT_KEY_ID` defaults to `default`.
-- `MARKET_SERVER_URL`, `MARKET_JWT_AUDIENCE=market`, and `MARKET_JWT_TTL=90s`
+- `SSO_JWT_PRIVATE_KEY_FILE` or `SSO_JWT_PRIVATE_KEY_PEM`, plus explicit `SSO_JWT_ISSUER`, for Desktop and Market gateway JWT signing. The example environment uses `/configs/secrets/zenmind-sso-jwt-private.pem` in the container.
+- `SSO_JWT_AUDIENCES` defaults to the brand file’s `service_audience`. `SSO_JWT_TTL` sets the Desktop business JWT lifetime and defaults to `12h`. `SSO_JWT_KEY_ID` defaults to `default`.
+- `MARKET_SERVER_URL`, `MARKET_JWT_AUDIENCE`, `MARKET_JWT_SCOPE` and `MARKET_JWT_TTL=90s`
 - `TRUSTED_PROXY_CIDRS`, restricted to the deployment Docker network such as `172.20.0.0/16`
-- `AUTH_SUCCESS_URL`, `AUTH_FAILURE_URL`
+- `AUTH_LOGIN_URL` selects the local sign-in page. `AUTH_FAILURE_URL` receives login errors. The origin of `AUTH_SUCCESS_URL` participates in origin checks. Successful Google and bridge sign-ins follow the validated `return_to` or `rd` path, defaulting to `/`.
 - `AUTH_PUBLIC_ORIGIN` for absolute public API URLs such as the authenticated avatar endpoint
 - `AVATAR_PROXY_ENABLED`, `AVATAR_UPSTREAM_ORIGINS`, and `AVATAR_CACHE_DIR`; production
   serves provider avatars through the authenticated `/api/auth/avatar/{version}` route
@@ -93,11 +98,11 @@ Required values:
 
 ### OIDC client registration
 
-Set `OIDC_CLIENT_CONFIG_DIR=/configs/oidc/clients` in Compose or `OIDC_CLIENT_CONFIG_DIR=configs/oidc/clients` when running from this directory. Each enabled YAML file declares a `client_id`, a `client_type` (`native` or `web`) and its policy. Keep at least one native registration enabled. Add or change a client by editing its YAML and restarting the server. Already signed tokens retain their original expiry.
+Set `OIDC_CLIENT_CONFIG_DIR=/configs/oidc/clients` in Compose or `OIDC_CLIENT_CONFIG_DIR=configs/oidc/clients` when running from this directory. Each enabled YAML file declares a `client_id`, a `client_type` (`native` or `web`) and its policy. Enable at least one usable registration. Web-only deployments are supported. Add or change a client by editing its YAML and restarting the server. Already signed tokens retain their original expiry.
 
 **Upgrade requirement.** [Migrate all registrations](configs/README.md#upgrading-existing-installations) before upgrading. Environment-only registration and the old model grant endpoints have been removed. Users with unbound offline grants must sign in again.
 
-Desktop signs in through the system browser using authorization code and S256 PKCE. Registering the Desktop client retires the old Desktop ticket routes. Ship the website proxy, API and Desktop configuration together. Desktop requests `openid profile email` by default. The token endpoint returns a client-audience ID token, the resource-audience business JWT, and a refresh token on both authorization-code exchange and refresh. The current website account and configured subject format are reused. Refresh credentials are stored as hashes in MySQL, scoped to the client ID, and rotated on use using `SESSION_TTL`. Replay revokes the grant family. Desktop logout revokes that family and leaves the system browser session available.
+Desktop signs in through the system browser using authorization code and S256 PKCE. The server keeps legacy ticket routes disabled even for Web-only deployments. Ship the website proxy, API and Desktop configuration together. Desktop requests `openid profile email` by default. The token endpoint returns a client-audience ID token, the resource-audience business JWT, and a refresh token on both authorization-code exchange and refresh. The current website account and configured subject format are reused. Refresh credentials are stored as hashes in MySQL, scoped to the client ID, and rotated on use using `SESSION_TTL`. Replay revokes the grant family. Desktop logout revokes that family and leaves the system browser session available.
 
 All clients use the published authorization, token and JWKS endpoints. The web application requests `openid` with S256 PKCE, state and nonce. Its ID token carries the web client audience, the existing account subject and a website session ID. With only openid, the five-minute access token permits a subject-only UserInfo lookup. Gateway registrations that allow and request the additional email scope receive email and a boolean email_verified from UserInfo. Verification requires a matching verified identity for the current unique mailbox. Existing client YAML must include email in allowed_scopes before upgrading Gateway. The web application receives a refresh token on authorization-code exchange and replaces it with the new one after each successful `grant_type=refresh_token` request. Web refresh requires the original website session to remain active. The optional discovery field `session_status_endpoint` advertises the service-authenticated JSON endpoint that accepts `sub` and `sid` and returns `active` for that website session.
 
@@ -109,7 +114,7 @@ Desktop and Market gateway JWTs use `sub` as the stable account identifier. The 
 
 General Desktop identity JWTs omit `email`, `name`, and `picture`. Consumers that need profile data can call `GET /api/userinfo` with the issued token. General identity JWTs also omit `role` for ordinary users. Consumers must treat an absent role as unprivileged. The native client reads profile data from UserInfo. The short-lived Market gateway JWT retains its existing claims.
 
-For the UUID rollout, deploy the schema with legacy issuance still active. Run `/app/zenmind-subjectmap` in the deployed server's environment after the schema is ready. The command assigns missing UUIDs and writes a CSV containing only `public_sub` and `legacy_sub`. Store it as a private deployment artifact and use it to seed consumer account aliases. Market's existing IDs use the numeric part of `legacy_sub`. Coordinate the final export with the issuer cutover so every account that could have legacy consumer data is included. Verify account continuity in each consumer, then enable UUID issuance. Legacy-format tokens remain readable for their original lifetime.
+For the UUID rollout, deploy the schema with legacy issuance still active. Run `/app/subjectmap` in the deployed server's environment after the schema is ready. The command assigns missing UUIDs and writes a CSV containing only `public_sub` and `legacy_sub`. Store it as a private deployment artifact and use it to seed consumer account aliases. Market's existing IDs use the numeric part of `legacy_sub`. Coordinate the final export with the issuer cutover so every account that could have legacy consumer data is included. Verify account continuity in each consumer, then enable UUID issuance. Legacy-format tokens remain readable for their original lifetime.
 
 Optional values:
 
@@ -128,13 +133,17 @@ The Google web client must register the exact callback configured by
 
 For Gmail delivery, set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USERNAME=sender@example.com`, `SMTP_FROM=sender@example.com`, and use a Google App Password as `SMTP_PASSWORD`. Do not use the normal Google account password.
 
-Compose only deploys the Go server. MySQL is expected to be provided separately; set `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, and `MYSQL_PASSWORD` to the provided database server. The schema initialization script lives in `deploy/mysql/init/01-auth.sql`.
+Compose deploys the Go server. Provision MySQL and the target database separately. For a fresh installation select the same database used by the API when applying the schema. The script no longer creates or switches databases. Existing installations need no data migration for this change.
+
+```bash
+mysql -h "$MYSQL_HOST" -P "${MYSQL_PORT:-3306}" -u "$MYSQL_USER" -p "$MYSQL_DATABASE" < deploy/mysql/init/01-auth.sql
+```
 
 ## Development
 
 ```bash
 go test ./...
-go run ./cmd/server
+OIDC_CLIENT_CONFIG_DIR=configs/oidc/clients go run ./cmd/server
 ```
 
 ## Container
@@ -151,12 +160,16 @@ Run the server container:
 docker compose up --build
 ```
 
-The `server` service joins `zenmind-official-net` as `zenmind-official-server`. The host port defaults to `8080` and can be overridden with `SERVER_PORT`.
+By default the `server` service joins `zenmind-official-net` as `zenmind-official-server`. Match `OFFICIAL_NETWORK` and `OFFICIAL_SERVER_NAME` with the website deployment. Set `SERVER_IMAGE` to override the image name.
+
+The image provides `/app/server` and `/app/subjectmap`. The optional build argument `SERVER_BUILD_ID` sets the Alpine account and command alias prefix. Its default keeps `/app/zenmind-server` and `/app/zenmind-subjectmap` working. Changing the runtime brand does not require a different build ID. The host port defaults to `8080` and can be overridden with `SERVER_PORT`.
 The SQLite site data store is persisted through `./data:/data`, and file-based configuration is mounted read-only through `./configs:/configs:ro`; override the container user with `SERVER_USER` if the host deployment user is not `1000:1000`.
 
 ## Installer releases
 
-The public installer catalog is served from `GET /api/installers`. Installer records live in the `installer` table inside the site SQLite database, while download event details and aggregate counts live in `download` and `download_stat`. Release files should live under `/docker/zenmind-releases/desktop/{version}/{fileName}` on the host, which maps to `/install/releases/desktop/{version}/{fileName}` publicly.
+The public installer catalog is served from `GET /api/installers`. Installer records live in the `installer` table inside the site SQLite database, while download event details and aggregate counts live in `download` and `download_stat`. The CLI publishes to `{root}/{directory}/{version}/{fileName}` and records `{public_base}/{version}/{fileName}`. Configure the static file host to serve that mapping. Existing installer rows and files stay in place when these paths change.
+
+The release CLI uses `release.db` and `release.root` on the host. `SQLITE_DB_PATH` and `RELEASE_ROOT` override them, followed by `--db` and `--release-root`. The API uses its own `SQLITE_DB_PATH` inside the container. Both paths must point to the same SQLite file through the volume mount. `release.installer_keys` controls publishing, catalog order and download statistics. The website's platform labels and artwork live in `src/content/installers.js`.
 
 Initialize or repair the current macOS record:
 
@@ -179,7 +192,7 @@ For a standalone image build:
 
 ```bash
 docker build -t zenmind-official-server .
-docker run --env-file .env -p 8080:8080 zenmind-official-server
+docker run --env-file .env -v "$PWD/configs:/configs:ro" -p 8080:8080 zenmind-official-server
 ```
 
 ## File-based update feeds and Admin
@@ -237,8 +250,9 @@ transaction. If a filesystem error interrupts saving, inspect the public file an
 reload before retrying. Public serving always reflects the file actually present.
 
 Desktop manifests use schemaVersion/productId/version/publishedAt/
-releaseNotes/artifacts with HTTPS URLs, byte sizes and SHA-256. macOS uses ZIP;
-Windows uses EXE. The Admin validates this schema; Desktop validates downloaded
+releaseNotes/artifacts with HTTPS URLs, byte sizes and SHA-256. `release.artifact_extensions`
+maps architecture keys to URL suffixes. The supplied configuration uses ZIP
+for macOS and EXE for Windows. Admin validates this schema. Desktop validates downloaded
 content and signatures. Upload signed installers separately. No releasectl command
 is added. The existing `/api/installers` catalog is unchanged.
 

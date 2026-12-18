@@ -65,7 +65,7 @@ func TestDesktopUpdateValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := testDesktopManifest()
 			mutate(&m)
-			if err := ValidateDesktopManifest(m); !errors.Is(err, ErrInvalidDesktopUpdate) {
+			if err := ValidateDesktopManifest(m, testPolicy.ArtifactExtensions); !errors.Is(err, ErrInvalidDesktopUpdate) {
 				t.Fatalf("invalid manifest accepted: %v", err)
 			}
 		})
@@ -75,14 +75,14 @@ func TestDesktopUpdateValidation(t *testing.T) {
 func TestDesktopUpdateMatchesRendererStringAndURLLimits(t *testing.T) {
 	m := testDesktopManifest()
 	m.ReleaseNotes["en-US"] = []string{strings.Repeat("😀", 1001)}
-	if err := ValidateDesktopManifest(m); !errors.Is(err, ErrInvalidDesktopUpdate) {
+	if err := ValidateDesktopManifest(m, testPolicy.ArtifactExtensions); !errors.Is(err, ErrInvalidDesktopUpdate) {
 		t.Fatal("accepted notes beyond Desktop UTF-16 length limit", err)
 	}
 	m = testDesktopManifest()
 	a := m.Artifacts["darwin-arm64"]
 	a.URL = "https://example.com/app%2Ezip"
 	m.Artifacts["darwin-arm64"] = a
-	if err := ValidateDesktopManifest(m); !errors.Is(err, ErrInvalidDesktopUpdate) {
+	if err := ValidateDesktopManifest(m, testPolicy.ArtifactExtensions); !errors.Is(err, ErrInvalidDesktopUpdate) {
 		t.Fatal("accepted extension not recognized by Desktop", err)
 	}
 }
@@ -92,7 +92,7 @@ func feedInput(m DesktopManifest, revision int64, enabled bool) UpdateFeedInput 
 }
 func openFeedStore(t *testing.T) *SQLiteCatalog {
 	t.Helper()
-	c, err := OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "site.sqlite"))
+	c, err := OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "site.sqlite"), testPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestFeedWriteRollbackAndReadValidation(t *testing.T) {
 }
 func TestLegacySingletonMigratesOnce(t *testing.T) {
 	ctx := context.Background()
-	c, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "site.sqlite"))
+	c, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "site.sqlite"), testPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,14 +220,14 @@ func TestLegacySingletonMigratesOnce(t *testing.T) {
 func TestDesktopManifestAcceptsPrerelease(t *testing.T) {
 	m := testDesktopManifest()
 	m.Version = "0.6.0-dev.1"
-	if err := ValidateDesktopManifest(m); err != nil {
+	if err := ValidateDesktopManifest(m, testPolicy.ArtifactExtensions); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := decodeFeedManifest(string(raw))
+	decoded, err := decodeFeedManifest(string(raw), testPolicy.ArtifactExtensions)
 	if err != nil || !reflect.DeepEqual(decoded, m) {
 		t.Fatal(decoded, err)
 	}

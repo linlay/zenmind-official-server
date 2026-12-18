@@ -81,7 +81,7 @@ func (c *SQLiteCatalog) ensureDesktopUpdateSchema(ctx context.Context) error {
 	}
 	return tx.Commit()
 }
-func decodeFeedManifest(data string) (DesktopManifest, error) {
+func decodeFeedManifest(data string, extensions map[string]string) (DesktopManifest, error) {
 	var m DesktopManifest
 	if len(data) > MaxDesktopManifestBytes {
 		return m, ErrInvalidDesktopUpdate
@@ -89,12 +89,12 @@ func decodeFeedManifest(data string) (DesktopManifest, error) {
 	if err := json.Unmarshal([]byte(data), &m); err != nil {
 		return m, ErrInvalidDesktopUpdate
 	}
-	if err := ValidateDesktopManifest(m); err != nil {
+	if err := ValidateDesktopManifest(m, extensions); err != nil {
 		return DesktopManifest{}, err
 	}
 	return m, nil
 }
-func scanFeed(row interface{ Scan(...any) error }, withManifest bool) (UpdateFeed, error) {
+func (c *SQLiteCatalog) scanFeed(row interface{ Scan(...any) error }, withManifest bool) (UpdateFeed, error) {
 	var item UpdateFeed
 	var data string
 	targets := []any{&item.Name, &item.Description, &item.Enabled, &item.Revision, &item.UpdatedAt, &item.UpdatedBy}
@@ -108,7 +108,7 @@ func scanFeed(row interface{ Scan(...any) error }, withManifest bool) (UpdateFee
 		return item, err
 	}
 	if withManifest {
-		m, err := decodeFeedManifest(data)
+		m, err := decodeFeedManifest(data, c.policy.ArtifactExtensions)
 		if err != nil {
 			return item, err
 		}
@@ -127,7 +127,7 @@ func (c *SQLiteCatalog) ListUpdateFeeds(ctx context.Context) ([]UpdateFeed, erro
 	defer rows.Close()
 	items := []UpdateFeed{}
 	for rows.Next() {
-		item, err := scanFeed(rows, false)
+		item, err := c.scanFeed(rows, false)
 		if err != nil {
 			return nil, err
 		}
@@ -139,7 +139,7 @@ func (c *SQLiteCatalog) GetUpdateFeed(ctx context.Context, name string) (UpdateF
 	if !ValidUpdateName(name) {
 		return UpdateFeed{}, ErrDesktopUpdateNotFound
 	}
-	return scanFeed(c.db.QueryRowContext(ctx, `SELECT `+feedColumns+`,r.MANIFEST_ FROM update_feed f LEFT JOIN update_feed_revision r ON f.NAME_=r.NAME_ AND f.REVISION_=r.REVISION_ WHERE f.NAME_=?`, name), true)
+	return c.scanFeed(c.db.QueryRowContext(ctx, `SELECT `+feedColumns+`,r.MANIFEST_ FROM update_feed f LEFT JOIN update_feed_revision r ON f.NAME_=r.NAME_ AND f.REVISION_=r.REVISION_ WHERE f.NAME_=?`, name), true)
 }
 func (c *SQLiteCatalog) GetPublicUpdate(ctx context.Context, name string) (DesktopManifest, error) {
 	// A disabled record is 404 regardless of the validity of its unpublished content.
@@ -158,7 +158,7 @@ func (c *SQLiteCatalog) GetPublicUpdate(ctx context.Context, name string) (Deskt
 	if !enabled {
 		return DesktopManifest{}, ErrDesktopUpdateNotFound
 	}
-	return decodeFeedManifest(data)
+	return decodeFeedManifest(data, c.policy.ArtifactExtensions)
 }
 func (c *SQLiteCatalog) UpdateFeedHistory(ctx context.Context, name string) ([]UpdateFeed, error) {
 	if _, err := c.GetUpdateFeed(ctx, name); err != nil {
@@ -171,7 +171,7 @@ func (c *SQLiteCatalog) UpdateFeedHistory(ctx context.Context, name string) ([]U
 	defer rows.Close()
 	items := []UpdateFeed{}
 	for rows.Next() {
-		item, err := scanFeed(rows, true)
+		item, err := c.scanFeed(rows, true)
 		if err != nil {
 			return nil, err
 		}
@@ -183,7 +183,7 @@ func (c *SQLiteCatalog) SaveUpdateFeed(ctx context.Context, name string, input U
 	if !ValidUpdateName(name) || input.Enabled == nil || input.Revision < 0 || actor <= 0 || utf8.RuneCountInString(input.Description) > 500 {
 		return UpdateFeed{}, fmt.Errorf("%w: name, description, revision or enabled", ErrInvalidDesktopUpdate)
 	}
-	if err := ValidateDesktopManifest(input.Manifest); err != nil {
+	if err := ValidateDesktopManifest(input.Manifest, c.policy.ArtifactExtensions); err != nil {
 		return UpdateFeed{}, err
 	}
 	data, err := json.Marshal(input.Manifest)

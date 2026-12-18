@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+var testAccess = AccessPolicy{NativeCallbackPath: "/test/redirect"}
+
 const nativeFixture = "enabled: true\nclient_type: native\nclient_id: native\n"
 const webFixture = `enabled: true
 client_type: web
@@ -32,19 +34,19 @@ func TestOIDCRegistrationsOnlyFromFiles(t *testing.T) {
 	t.Setenv("LOCAL_GATEWAY_CLIENT_ID", "obsolete")
 	t.Setenv("LOCAL_GATEWAY_STATUS_TOKEN_FILE", "/obsolete")
 	t.Setenv("LOCAL_GATEWAY_REDIRECT_URI", "http://127.0.0.1:31001/cb")
-	if _, err := LoadOIDCRegistrations(); err == nil || !strings.Contains(err.Error(), "OIDC_CLIENT_CONFIG_DIR") {
+	if _, err := testAccess.LoadOIDCRegistrations(); err == nil || !strings.Contains(err.Error(), "OIDC_CLIENT_CONFIG_DIR") {
 		t.Fatal("environment registration still active", err)
 	}
 	dir := t.TempDir()
 	t.Setenv("OIDC_CLIENT_CONFIG_DIR", dir)
 	writeOIDCFixture(t, dir, "native-dev.yaml", nativeFixture)
-	clients, err := LoadOIDCRegistrations()
+	clients, err := testAccess.LoadOIDCRegistrations()
 	if err != nil || len(clients) != 1 || clients[0].ClientID != "native" {
 		t.Fatal(clients, err)
 	}
 	// Even historical names are interchangeable and cannot confer privileges.
 	writeOIDCFixture(t, dir, "web.yaml", webFixture)
-	before, err := loadOIDCClients(dir)
+	before, err := testAccess.loadOIDCClients(dir)
 	if err != nil || len(before) != 2 {
 		t.Fatal(before, err)
 	}
@@ -57,7 +59,7 @@ func TestOIDCRegistrationsOnlyFromFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		nativeName, webName = names[0], names[1]
-		after, err := loadOIDCClients(dir)
+		after, err := testAccess.loadOIDCClients(dir)
 		if err != nil || !reflect.DeepEqual(before, after) {
 			t.Fatal("filename changed registration", err)
 		}
@@ -66,7 +68,7 @@ func TestOIDCRegistrationsOnlyFromFiles(t *testing.T) {
 
 func TestOIDCRegistrationsRejectInvalidYAML(t *testing.T) {
 	for _, tc := range []struct{ name, contents, want string }{
-		{"missing", "", "native"},
+		{"missing", "", "enabled OIDC"},
 		{"unknown field", nativeFixture + "id_token_tll: 24h\n", "id_token_tll"},
 		{"invalid duration", nativeFixture + "id_token_ttl: invalid\n", "time.Duration"},
 		{"fractional seconds", nativeFixture + "id_token_ttl: 1500ms\n", "id_token_ttl"},
@@ -83,7 +85,7 @@ func TestOIDCRegistrationsRejectInvalidYAML(t *testing.T) {
 			if tc.contents != "" {
 				writeOIDCFixture(t, dir, "registration.yaml", tc.contents)
 			}
-			if _, err := loadOIDCClients(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := testAccess.loadOIDCClients(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected configuration error containing %q, got %v", tc.want, err)
 			}
 		})
@@ -95,7 +97,7 @@ func TestOfflineClientPolicy(t *testing.T) {
 	writeOIDCFixture(t, dir, "a.yml", nativeFixture)
 	write := func(extra string) ([]OIDCRegistration, error) {
 		writeOIDCFixture(t, dir, "b.yaml", webFixture+extra)
-		return loadOIDCClients(dir)
+		return testAccess.loadOIDCClients(dir)
 	}
 	example := `grant_types: [authorization_code, refresh_token, urn:ietf:params:oauth:grant-type:token-exchange]
 offline_grant_token_file: offline.key
@@ -140,14 +142,51 @@ func TestOptionalOIDCRegistration(t *testing.T) {
 	writeOIDCFixture(t, dir, "beta.yml", webFixture)
 	for _, extra := range []string{"enabled: false\n", "enabled: true\noptional: true\nclient_type: web\n", "optional: true\n" + webFixture + "grant_types: [invalid]\n"} {
 		writeOIDCFixture(t, dir, "a.yml", extra)
-		clients, err := loadOIDCClients(dir)
+		clients, err := testAccess.loadOIDCClients(dir)
 		if err != nil || len(clients) != 2 {
 			t.Fatal(clients, err)
 		}
 	}
 	writeOIDCFixture(t, dir, "a.yml", "optional: true\n"+webFixture)
-	clients, err := loadOIDCClients(dir)
+	clients, err := testAccess.loadOIDCClients(dir)
 	if err != nil || len(clients) != 3 || !clients[2].Optional {
 		t.Fatal("optional registration takes priority", clients, err)
+	}
+}
+
+func TestRegistrationServicePolicyAndWebOnly(t *testing.T) {
+	p := AccessPolicy{NativeCallbackPath: "/default", AllowedServiceScopes: []string{"reports:read", "audit"}, NativeServiceScopes: []string{"reports:read"}}
+	dir := t.TempDir()
+	write := func(text string) ([]OIDCRegistration, error) {
+		writeOIDCFixture(t, dir, "client.yml", text)
+		return p.loadOIDCClients(dir)
+	}
+	for _, tc := range []struct {
+		body, path string
+		scopes     []string
+	}{
+		{webFixture, "", nil},
+		{nativeFixture, "/default", []string{"reports:read"}},
+		{nativeFixture + "service_scopes: []\n", "/default", []string{}},
+		{nativeFixture + "callback_path: /app/auth\nservice_scopes: [audit]\n", "/app/auth", []string{"audit"}},
+	} {
+		regs, err := write(tc.body)
+		if err != nil || len(regs) != 1 || regs[0].CallbackPath != tc.path || !reflect.DeepEqual(regs[0].Policy.ServiceScopes, tc.scopes) {
+			t.Errorf("wrong policy for %s: %+v %v", tc.body, regs, err)
+		}
+	}
+	for _, bad := range []string{
+		webFixture + "callback_path: /native\n", nativeFixture + "callback_path: //other/path\n",
+		nativeFixture + "callback_path: /a/../b\n", nativeFixture + "callback_path: /login?x=1\n",
+		nativeFixture + "service_scopes: [unknown]\n", nativeFixture + "service_scopes: [audit, audit]\n",
+	} {
+		if _, err := write(bad); err == nil {
+			t.Fatal("invalid client accepted", bad)
+		}
+	}
+	for _, scope := range []string{"profile", "openid", "email", "other scope", "one,two", ""} {
+		if err := (AccessPolicy{AllowedServiceScopes: []string{scope}}).validate(); err == nil {
+			t.Fatal("invalid service scope accepted", scope)
+		}
 	}
 }

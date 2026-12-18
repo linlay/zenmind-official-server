@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/linlay/zenmind-official-server/internal/config"
 )
 
 type UpsertFileOptions struct {
+	Policy      config.ReleasePolicy
 	DBPath      string
 	ReleaseRoot string
 	Key         string
@@ -29,11 +33,11 @@ func UpsertFile(ctx context.Context, opts UpsertFileOptions) (Installer, error) 
 	fileName := strings.TrimSpace(opts.FileName)
 	releaseRoot := strings.TrimSpace(opts.ReleaseRoot)
 
-	if !IsAllowedInstallerKey(key) {
+	if !opts.Policy.Allows(key) {
 		return Installer{}, ErrInvalidInstallerKey
 	}
-	if version == "" || source == "" || fileName == "" || releaseRoot == "" {
-		return Installer{}, fmt.Errorf("%w: key, version, source, filename, and release root are required", ErrInvalidInstaller)
+	if strings.TrimSpace(opts.DBPath) == "" || version == "" || source == "" || fileName == "" || releaseRoot == "" {
+		return Installer{}, fmt.Errorf("%w: db, key, version, source, filename, and release root are required", ErrInvalidInstaller)
 	}
 	if err := validatePathSegment(version, "version"); err != nil {
 		return Installer{}, err
@@ -50,7 +54,7 @@ func UpsertFile(ctx context.Context, opts UpsertFileOptions) (Installer, error) 
 		return Installer{}, fmt.Errorf("%w: source must be a file", ErrInvalidInstaller)
 	}
 
-	targetDir := filepath.Join(releaseRoot, "desktop", version)
+	targetDir := filepath.Join(releaseRoot, opts.Policy.Directory, version)
 	targetPath := filepath.Join(targetDir, fileName)
 	sourceSHA, err := fileSHA256(source)
 	if err != nil {
@@ -96,7 +100,7 @@ func UpsertFile(ctx context.Context, opts UpsertFileOptions) (Installer, error) 
 		return Installer{}, err
 	}
 
-	catalog, err := OpenSQLite(ctx, opts.DBPath)
+	catalog, err := OpenSQLite(ctx, opts.DBPath, opts.Policy)
 	if err != nil {
 		return Installer{}, err
 	}
@@ -109,7 +113,7 @@ func UpsertFile(ctx context.Context, opts UpsertFileOptions) (Installer, error) 
 		Key:       key,
 		Available: true,
 		Version:   version,
-		Href:      NewInstallerHref(version, fileName),
+		Href:      path.Join(opts.Policy.PublicBase, version, fileName),
 		FileName:  fileName,
 		SizeBytes: targetInfo.Size(),
 		SHA256:    targetSHA,
@@ -122,7 +126,7 @@ func UpsertFile(ctx context.Context, opts UpsertFileOptions) (Installer, error) 
 }
 
 func validatePathSegment(value, label string) error {
-	if value == "" || value != filepath.Base(value) || strings.ContainsAny(value, `/\`) {
+	if value == "" || value == "." || value == ".." || value != filepath.Base(value) || strings.ContainsAny(value, `/\`) {
 		return fmt.Errorf("%w: invalid %s", ErrInvalidInstaller, label)
 	}
 	return nil

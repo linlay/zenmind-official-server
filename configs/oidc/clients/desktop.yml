@@ -2,7 +2,8 @@ enabled: true
 client_type: native
 client_id: zenmind-desktop
 allowed_scopes: [openid, profile, email]
-service_scopes: [market, tunnel, kanban, im]
+# Inherits access.native_service_scopes from the deployment.
+# Set service_scopes: [] here to disable all additional services for this client.
 grant_types: [authorization_code, refresh_token]
 authorization_code_ttl: 2m
 id_token_ttl: 24h

@@ -91,7 +91,7 @@ func TestDesktopIssueUsesStablePublicSubjectWhenEnabled(t *testing.T) {
 	}
 	cfg := testDesktopJWTConfig(t)
 	cfg.UsePublicSubject = true
-	handler := NewServer(store, ServerOptions{DesktopJWT: cfg}).Routes()
+	handler := NewServer(store, ServerOptions{Login: testLogin, DesktopJWT: cfg}).Routes()
 	login := func() *http.Cookie {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"email":"admin@example.test","password":"password"}`))

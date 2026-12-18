@@ -95,7 +95,7 @@ func (s *Server) oidcAuthorize(w http.ResponseWriter, r *http.Request) {
 		answer(map[string]string{"error": "invalid_scope"})
 		return
 	}
-	if web && !s.rateLimiter.allow("oidc-web-authorize:"+s.requestIP(r), 30, time.Minute, s.now()) {
+	if web && !s.rateLimiter.allow("oidc-web-authorize:"+s.requestIP(r), s.loginPolicy.WebAuthorize, s.now()) {
 		oauthError(w, http.StatusTooManyRequests, "temporarily_unavailable")
 		return
 	}

@@ -45,7 +45,7 @@ func TestPasswordLegacyAuthentikMySQL(t *testing.T) {
 	conflict(err)
 	_, err = db.UpsertGoogleUser(ctx, GoogleIdentity{Subject: "other-" + email, Email: email, EmailVerified: true}, "")
 	conflict(err)
-	srv := NewServer(db, ServerOptions{Mailer: &fakeMailer{}, CookieName: "test_session", DesktopJWT: testDesktopJWTConfig(t)})
+	srv := NewServer(db, ServerOptions{Login: testLogin, Mailer: &fakeMailer{}, CookieName: "test_session", DesktopJWT: testDesktopJWTConfig(t)})
 	routes := srv.Routes()
 	profile := func(id int64) string {
 		t.Helper()

@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
 )
 
 const TokenExchangeGrant = "urn:ietf:params:oauth:grant-type:token-exchange"
@@ -37,7 +35,7 @@ func (p TokenPolicy) Allows(grant string) bool {
 	return slices.Contains(p.GrantTypes, grant)
 }
 
-func (p TokenPolicy) validate(native, offline bool) error {
+func (p TokenPolicy) validate(native, offline bool, allowed []string) error {
 	if p.AllowedScopes != nil && !slices.Contains(p.AllowedScopes, "openid") {
 		return errors.New("allowed_scopes must include openid")
 	}
@@ -49,10 +47,8 @@ func (p TokenPolicy) validate(native, offline bool) error {
 	if !native && p.ServiceScopes != nil {
 		return errors.New("service_scopes require a native registration")
 	}
-	for i, scope := range p.ServiceScopes {
-		if !slices.Contains([]string{"market", "tunnel", "kanban", "im"}, scope) || slices.Contains(p.ServiceScopes[:i], scope) {
-			return fmt.Errorf("invalid or duplicate service scope %q", scope)
-		}
+	if err := validateServiceScopes(p.ServiceScopes, allowed); err != nil {
+		return err
 	}
 
 	if p.GrantTypes != nil && len(p.GrantTypes) == 0 {
@@ -69,10 +65,7 @@ func (p TokenPolicy) validate(native, offline bool) error {
 	}
 	ttls := map[string]*time.Duration{"authorization_code_ttl": p.CodeTTL, "access_token_ttl": p.AccessTTL, "refresh_token_ttl": p.RefreshTTL}
 	if e := p.Exchange; e != nil {
-		invalid := func(r rune) bool {
-			return r == ',' || unicode.IsSpace(r) || unicode.IsControl(r)
-		}
-		if e.Scope == "" || e.Audience == "" || strings.IndexFunc(e.Scope, invalid) >= 0 || strings.IndexFunc(e.Audience, invalid) >= 0 {
+		if !validTokenValue(e.Scope) || !validTokenValue(e.Audience) {
 			return errors.New("token_exchange requires one scope and one audience")
 		}
 		ttls["token_exchange.access_token_ttl"] = e.AccessTTL

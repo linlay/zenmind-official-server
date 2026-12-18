@@ -36,14 +36,14 @@ func runUpsert(args []string) error {
 	flags := flag.NewFlagSet("upsert", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 
-	db, root, err := config.ReleasePaths()
+	policy, err := config.LoadReleasePolicy()
 	if err != nil {
 		return err
 	}
-	var opts release.UpsertFileOptions
-	flags.StringVar(&opts.DBPath, "db", db, "SQLite database path")
-	flags.StringVar(&opts.ReleaseRoot, "release-root", root, "release file root")
-	flags.StringVar(&opts.Key, "key", "", "installer key: mac or windows")
+	opts := release.UpsertFileOptions{Policy: policy}
+	flags.StringVar(&opts.DBPath, "db", policy.DB, "SQLite database path")
+	flags.StringVar(&opts.ReleaseRoot, "release-root", policy.Root, "release file root")
+	flags.StringVar(&opts.Key, "key", "", fmt.Sprintf("installer key %v", policy.InstallerKeys))
 	flags.StringVar(&opts.Version, "version", "", "installer version")
 	flags.StringVar(&opts.Source, "source", "", "source installer file")
 	flags.StringVar(&opts.FileName, "filename", "", "canonical release filename")

@@ -9,11 +9,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/linlay/zenmind-official-server/internal/config"
 )
 
 type rateLimitEntry struct {
-	count       int
-	windowStart time.Time
+	count     int
+	expiresAt time.Time
 }
 
 type rateLimiter struct {
@@ -25,26 +27,26 @@ func newRateLimiter() *rateLimiter {
 	return &rateLimiter{entries: map[string]rateLimitEntry{}}
 }
 
-func (l *rateLimiter) allow(key string, limit int, window time.Duration, now time.Time) bool {
-	if l == nil || key == "" || limit <= 0 || window <= 0 {
-		return true
+func (l *rateLimiter) allow(key string, limit config.RateLimit, now time.Time) bool {
+	if l == nil || key == "" || limit.Requests <= 0 || limit.Window <= 0 {
+		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	if len(l.entries) > 10_000 {
 		for entryKey, entry := range l.entries {
-			if now.Sub(entry.windowStart) >= 30*time.Minute {
+			if !now.Before(entry.expiresAt) {
 				delete(l.entries, entryKey)
 			}
 		}
 	}
 	entry := l.entries[key]
-	if entry.windowStart.IsZero() || now.Sub(entry.windowStart) >= window {
-		l.entries[key] = rateLimitEntry{count: 1, windowStart: now}
+	if !now.Before(entry.expiresAt) {
+		l.entries[key] = rateLimitEntry{count: 1, expiresAt: now.Add(limit.Window)}
 		return true
 	}
-	if entry.count >= limit {
+	if entry.count >= limit.Requests {
 		return false
 	}
 	entry.count++

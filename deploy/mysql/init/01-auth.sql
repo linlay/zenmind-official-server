@@ -1,6 +1,5 @@
-CREATE DATABASE IF NOT EXISTS zenmind_website CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-
-USE zenmind_website;
+-- Run against the database selected by MYSQL_DATABASE or the client connection.
+-- Provision that database before applying this schema.
 
 CREATE TABLE IF NOT EXISTS auth_user (
   ID_ BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

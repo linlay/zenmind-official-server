@@ -125,7 +125,7 @@ token_exchange: {scope: "%[4]s", audience: "%[5]s", access_token_ttl: 17m}
 	}
 	write("extra.yaml", fmt.Sprintf(registration, "client-a", callback, local, scope, audience))
 	write("another.yml", fmt.Sprintf(registration, "client-b", "https://other.example.test/cb", true, scope, audience))
-	registrations, err := config.LoadOIDCRegistrations()
+	registrations, err := testAccess.LoadOIDCRegistrations()
 	if err != nil {
 		t.Fatal(err)
 	}

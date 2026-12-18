@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"github.com/linlay/zenmind-official-server/internal/config"
 	"github.com/linlay/zenmind-official-server/internal/release"
 	"net/http"
 	"net/http/httptest"
@@ -12,13 +13,15 @@ import (
 	"time"
 )
 
+var testRelease = config.ReleasePolicy{InstallerKeys: []string{"windows", "mac"}, ArtifactExtensions: map[string]string{"darwin-arm64": ".zip"}}
+
 func TestAdminNamedUpdates(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) { testAdminNamedUpdates(t, false) })
 	t.Run("directory", func(t *testing.T) { testAdminNamedUpdates(t, true) })
 }
 func testAdminNamedUpdates(t *testing.T, directory bool) {
 	ctx := context.Background()
-	catalog, err := release.OpenSQLite(ctx, filepath.Join(t.TempDir(), "site.sqlite"))
+	catalog, err := release.OpenSQLite(ctx, filepath.Join(t.TempDir(), "site.sqlite"), testRelease)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +31,7 @@ func testAdminNamedUpdates(t *testing.T, directory bool) {
 	}
 	var provider release.DesktopUpdateCatalog = catalog
 	if directory {
-		files, err := release.OpenDirectoryUpdates(ctx, t.TempDir(), catalog)
+		files, err := release.OpenDirectoryUpdates(ctx, t.TempDir(), catalog, testRelease.ArtifactExtensions)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +49,7 @@ func testAdminNamedUpdates(t *testing.T, directory bool) {
 	if err := store.CreateSession(ctx, user.ID, tokenHash("session"), "csrf", time.Now().Add(time.Hour), "test", "127.0.0.1"); err != nil {
 		t.Fatal(err)
 	}
-	handler := NewServer(store, ServerOptions{CookieName: "session", DesktopUpdates: provider}).Routes()
+	handler := NewServer(store, ServerOptions{CookieName: "session", DesktopUpdates: provider, Release: testRelease}).Routes()
 	request := func(method, path, body string, session, csrf bool, origin string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, "https://example.com"+path, strings.NewReader(body))

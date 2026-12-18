@@ -12,7 +12,7 @@ import (
 func TestDirectoryUpdatesManualPublishAndAdmin(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	c, err := OpenDirectoryUpdates(ctx, dir, nil)
+	c, err := OpenDirectoryUpdates(ctx, dir, nil, testPolicy.ArtifactExtensions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestDirectoryExportPreservesLegacyAndDoesNotResurrect(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	c, err := OpenDirectoryUpdates(ctx, dir, legacy)
+	c, err := OpenDirectoryUpdates(ctx, dir, legacy, testPolicy.ArtifactExtensions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestDirectoryExportPreservesLegacyAndDoesNotResurrect(t *testing.T) {
 	}
 	c.Close()
 	os.Remove(filepath.Join(dir, item.Name))
-	c, err = OpenDirectoryUpdates(ctx, dir, legacy)
+	c, err = OpenDirectoryUpdates(ctx, dir, legacy, testPolicy.ArtifactExtensions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestDirectoryExportPreservesLegacyAndDoesNotResurrect(t *testing.T) {
 	}
 	dir2 := t.TempDir()
 	os.WriteFile(filepath.Join(dir2, item.Name), []byte(`{"existing":true}`), 0644)
-	second, err := OpenDirectoryUpdates(ctx, dir2, legacy)
+	second, err := OpenDirectoryUpdates(ctx, dir2, legacy, testPolicy.ArtifactExtensions)
 	if err != nil {
 		t.Fatal(err)
 	}

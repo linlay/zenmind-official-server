@@ -13,6 +13,7 @@ func TestMobileEmailTokenWithDesktopOIDC(t *testing.T) {
 	cfg := testDesktopJWTConfig(t)
 	cfg.UsePublicSubject = true
 	h := NewServer(newMemoryStore(), ServerOptions{
+		Login:       testLogin,
 		OIDCClients: map[string]*OIDCClient{"native": fixtureClient("native", "native")},
 		DesktopJWT:  cfg,
 		Mailer:      mailer,

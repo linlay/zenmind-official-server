@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/linlay/zenmind-official-server/internal/config"
 )
 
 func TestDesktopOIDCMySQLLifecycle(t *testing.T) {
@@ -54,7 +53,7 @@ func TestDesktopOIDCMySQLLifecycle(t *testing.T) {
 
 func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.Duration) {
 	t.Helper()
-	registrations, err := config.LoadOIDCRegistrations()
+	registrations, err := testAccess.LoadOIDCRegistrations()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +112,7 @@ func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.
 		}
 		assertVerified(email, true)
 	})
-	server := NewServer(store, ServerOptions{OIDCClients: clients, DesktopJWT: testDesktopJWTConfig(t)})
+	server := NewServer(store, ServerOptions{Login: testLogin, OIDCClients: clients, DesktopJWT: testDesktopJWTConfig(t)})
 	signedInAt := time.Date(2026, time.December, 2, 4, 0, 0, 0, time.UTC)
 	now := signedInAt
 	server.now = func() time.Time { return now }

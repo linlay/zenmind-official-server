@@ -51,7 +51,7 @@ func (s *Server) registeredRedirect(client, redirect string) bool {
 	if c.ClientType == "web" {
 		return redirect == c.RedirectURL
 	}
-	return c.ClientType == "native" && isAllowedDesktopCallbackURL(redirect)
+	return c.ClientType == "native" && isAllowedDesktopCallbackURL(redirect, c.CallbackPath)
 }
 
 func (s *Server) saveNativeGrant(r *http.Request, client, hash string, userID int64, nonce, scope string, now time.Time) error {
@@ -80,11 +80,7 @@ func (s *Server) oidcTokenResponse(client string, grant oidcGrant, role, nextRef
 		idTTL, accessTTL = policyDuration(c.IDTokenTTL, 36*time.Hour), 5*time.Minute
 		audiences = []string{signer.issuer + "/api/userinfo"}
 	} else {
-		extra := desktopBusinessScope
-		if configured := c.Policy.ServiceScopes; configured != nil {
-			extra = strings.Join(configured, " ")
-		}
-		if extra != "" {
+		if extra := strings.Join(c.Policy.ServiceScopes, " "); extra != "" {
 			scope += " " + extra
 		}
 		if role != "" && role != "user" {

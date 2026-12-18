@@ -11,7 +11,7 @@ import (
 
 func TestPublicDirectoryJSON(t *testing.T) {
 	dir := t.TempDir()
-	files, err := release.OpenDirectoryUpdates(context.Background(), dir, nil)
+	files, err := release.OpenDirectoryUpdates(context.Background(), dir, nil, testRelease.ArtifactExtensions)
 	if err != nil {
 		t.Fatal(err)
 	}

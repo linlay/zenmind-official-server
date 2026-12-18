@@ -39,7 +39,7 @@ func (s *Server) desktopLatest(w http.ResponseWriter, r *http.Request) {
 		s.updateError(w, err)
 		return
 	}
-	if err = release.ValidateDesktopManifest(manifest); err != nil {
+	if err = release.ValidateDesktopManifest(manifest, s.releasePolicy.ArtifactExtensions); err != nil {
 		s.updateError(w, err)
 		return
 	}

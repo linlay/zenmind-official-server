@@ -6,6 +6,7 @@ import (
 )
 
 func TestFromEnvLoadsAvatarProxyConfiguration(t *testing.T) {
+	brandEnv(t)
 	t.Setenv("DATABASE_URL", "database")
 	t.Setenv("INIT_ADMIN_EMAIL", "admin@example.com")
 	t.Setenv("INIT_ADMIN_PASSWORD", "password")
@@ -44,6 +45,7 @@ func TestFromEnvLoadsAvatarProxyConfiguration(t *testing.T) {
 }
 
 func TestFromEnvRejectsIncompleteAvatarProxyConfiguration(t *testing.T) {
+	brandEnv(t)
 	t.Setenv("DATABASE_URL", "database")
 	t.Setenv("INIT_ADMIN_EMAIL", "admin@example.com")
 	t.Setenv("INIT_ADMIN_PASSWORD", "password")

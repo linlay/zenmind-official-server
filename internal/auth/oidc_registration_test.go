@@ -13,6 +13,8 @@ import (
 	"github.com/linlay/zenmind-official-server/internal/config"
 )
 
+var testAccess = config.AccessPolicy{NativeCallbackPath: "/api/auth/oidc/callback"}
+
 func fixtureClient(id, kind string) *OIDCClient {
 	return &OIDCClient{OIDCRegistration: config.OIDCRegistration{ClientID: id, ClientType: kind, Enabled: true}}
 }
@@ -91,7 +93,7 @@ func TestAddWebClientWithYAMLOnly(t *testing.T) {
 	const settings = "client_type: web\nloopback_only: true\nrequire_login_credential: true\nclient_id: gamma\nredirect_uri: http://127.0.0.1:34987/oidc\nsession_status_token_file: gamma.key\nid_token_ttl: 23m\noffline_grant_token_file: offline.key\ngrant_types: [authorization_code, refresh_token, " + config.TokenExchangeGrant + "]\ntoken_exchange: {scope: 'reports:read', audience: example-api, access_token_ttl: 7m}\n"
 	for _, enabled := range []bool{false, true, false} {
 		write("extra.yaml", fmt.Sprintf("enabled: %t\n", enabled)+settings)
-		cfg, err := config.LoadOIDCRegistrations()
+		cfg, err := testAccess.LoadOIDCRegistrations()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,6 +138,51 @@ func TestAddWebClientWithYAMLOnly(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+strings.Repeat("o", 32))
 		if server.authenticateOfflineClient(httptest.NewRecorder(), req) != c || server.authenticateLoginClient(httptest.NewRecorder(), req, c.ClientID) {
 			t.Fatal("incorrect exchange credential isolation")
+		}
+	}
+}
+
+func TestWebOnlyDoesNotRestoreTicketRoutes(t *testing.T) {
+	web := fixtureClient("portal", "web")
+	s := NewServer(newMemoryStore(), ServerOptions{OIDCClients: map[string]*OIDCClient{"portal": web}, NativeCallbackPath: "/local/cb"})
+	h := s.Routes()
+	for method, path := range map[string]string{"GET": "/api/auth/desktop-sso/start", "POST": "/api/auth/desktop-sso/session"} {
+		r := httptest.NewRequest(method, path, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 404 {
+			t.Errorf("unexpected legacy route %s: %d", path, w.Code)
+		}
+	}
+	if _, err := LoadOIDCClients([]config.OIDCRegistration{{ClientID: "disabled", ClientType: "web", Optional: true}}); err == nil {
+		t.Fatal("all registrations missing credentials")
+	}
+}
+
+func TestNativeCallbackAndSessionScopes(t *testing.T) {
+	native := fixtureClient("test", "native")
+	native.CallbackPath = "/local/complete"
+	native.Policy.ServiceScopes = []string{"reports:read"}
+	cfg := testDesktopJWTConfig(t)
+	for _, scopes := range [][]string{{}, {"inbox"}} {
+		cfg.SessionServiceScopes = scopes
+		srv := NewServer(newMemoryStore(), ServerOptions{OIDCClients: map[string]*OIDCClient{"test": native}, DesktopJWT: cfg})
+		if !srv.registeredRedirect("test", "http://127.0.0.1:10000/local/complete") {
+			t.Fatal("configured callback not accepted")
+		}
+		for _, invalid := range []string{"http://localhost:10000/api/auth/oidc/callback", "http://localhost/local/complete", "http://outside.example:10000/local/complete", "http://localhost:10000/local/complete?x=1", "http://localhost:10000/local%2Fcomplete"} {
+			if srv.registeredRedirect("test", invalid) {
+				t.Fatal("invalid callback accepted", invalid)
+			}
+		}
+		token, err := srv.identitySigner.issue("user", "user:1", time.Now())
+		want := strings.Join(append([]string{"profile"}, scopes...), " ")
+		if err != nil || token.Scope != want || decodeTestJWTClaims(t, token.Token)["scope"] != want {
+			t.Fatal("wrong session service scopes", err)
+		}
+		result, err := srv.oidcTokenResponse("test", oidcGrant{Subject: "user:1", Scope: "openid"}, "user", "", false, time.Now())
+		if err != nil || result["scope"] != "openid reports:read" {
+			t.Fatal("native grant was affected by session policy", err)
 		}
 	}
 }

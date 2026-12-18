@@ -6,27 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/linlay/zenmind-official-server/internal/config"
 	_ "modernc.org/sqlite"
-)
-
-const (
-	PublicDownloadBase = "/install/releases/desktop"
 )
 
 var (
 	ErrInvalidInstallerKey = errors.New("invalid installer key")
 	ErrInvalidInstaller    = errors.New("invalid installer")
 )
-
-var allowedInstallerKeys = map[string]bool{
-	"mac":     true,
-	"windows": true,
-}
 
 type Installer struct {
 	Key       string    `json:"key"`
@@ -44,18 +35,11 @@ type Catalog interface {
 }
 
 type SQLiteCatalog struct {
-	db *sql.DB
+	db     *sql.DB
+	policy config.ReleasePolicy
 }
 
-func IsAllowedInstallerKey(key string) bool {
-	return allowedInstallerKeys[strings.TrimSpace(key)]
-}
-
-func NewInstallerHref(version, fileName string) string {
-	return path.Join(PublicDownloadBase, strings.TrimSpace(version), strings.TrimSpace(fileName))
-}
-
-func OpenSQLite(ctx context.Context, dbPath string) (*SQLiteCatalog, error) {
+func OpenSQLite(ctx context.Context, dbPath string, policy config.ReleasePolicy) (*SQLiteCatalog, error) {
 	dbPath = strings.TrimSpace(dbPath)
 	if dbPath == "" {
 		return nil, fmt.Errorf("%w: database path is required", ErrInvalidInstaller)
@@ -85,7 +69,7 @@ func OpenSQLite(ctx context.Context, dbPath string) (*SQLiteCatalog, error) {
 		}
 	}
 
-	return &SQLiteCatalog{db: db}, nil
+	return &SQLiteCatalog{db: db, policy: policy}, nil
 }
 
 func (c *SQLiteCatalog) Close() error {
@@ -112,15 +96,13 @@ func (c *SQLiteCatalog) EnsureSchema(ctx context.Context) error {
 
 func (c *SQLiteCatalog) ListInstallers(ctx context.Context) ([]Installer, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT KEY_, AVAILABLE_, VERSION_, HREF_, FILE_NAME_, SIZE_BYTES_, SHA256_, UPDATED_AT_
-		FROM installer
-		WHERE KEY_ IN ('windows', 'mac')
-		ORDER BY CASE KEY_ WHEN 'windows' THEN 1 WHEN 'mac' THEN 2 ELSE 99 END`)
+		FROM installer`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var installers []Installer
+	byKey := make(map[string]Installer, len(c.policy.InstallerKeys))
 	for rows.Next() {
 		var installer Installer
 		var available int
@@ -137,7 +119,7 @@ func (c *SQLiteCatalog) ListInstallers(ctx context.Context) ([]Installer, error)
 		); err != nil {
 			return nil, err
 		}
-		if !IsAllowedInstallerKey(installer.Key) {
+		if !c.policy.Allows(installer.Key) {
 			continue
 		}
 		installer.Available = available == 1
@@ -146,9 +128,18 @@ func (c *SQLiteCatalog) ListInstallers(ctx context.Context) ([]Installer, error)
 			return nil, err
 		}
 		installer.UpdatedAt = parsedUpdatedAt
-		installers = append(installers, installer)
+		byKey[installer.Key] = installer
 	}
-	return installers, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	installers := make([]Installer, 0, len(byKey))
+	for _, key := range c.policy.InstallerKeys {
+		if installer, ok := byKey[key]; ok {
+			installers = append(installers, installer)
+		}
+	}
+	return installers, nil
 }
 
 func (c *SQLiteCatalog) UpsertInstaller(ctx context.Context, installer Installer) error {
@@ -158,7 +149,7 @@ func (c *SQLiteCatalog) UpsertInstaller(ctx context.Context, installer Installer
 	installer.FileName = strings.TrimSpace(installer.FileName)
 	installer.SHA256 = strings.TrimSpace(installer.SHA256)
 
-	if !IsAllowedInstallerKey(installer.Key) {
+	if !c.policy.Allows(installer.Key) {
 		return ErrInvalidInstallerKey
 	}
 	if installer.Available {
@@ -168,8 +159,8 @@ func (c *SQLiteCatalog) UpsertInstaller(ctx context.Context, installer Installer
 		if installer.SizeBytes < 0 {
 			return fmt.Errorf("%w: size must be non-negative", ErrInvalidInstaller)
 		}
-		if !strings.HasPrefix(installer.Href, PublicDownloadBase+"/") {
-			return fmt.Errorf("%w: href must live under %s", ErrInvalidInstaller, PublicDownloadBase)
+		if !strings.HasPrefix(installer.Href, c.policy.PublicBase+"/") {
+			return fmt.Errorf("%w: href must live under %s", ErrInvalidInstaller, c.policy.PublicBase)
 		}
 	}
 

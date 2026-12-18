@@ -18,11 +18,12 @@ import (
 // DirectoryUpdateCatalog serves public files without consulting database metadata.
 // Private sidecars retain descriptions and Admin history; they never publish a file.
 type DirectoryUpdateCatalog struct {
-	root *os.Root
-	mu   sync.Mutex
+	root       *os.Root
+	extensions map[string]string
+	mu         sync.Mutex
 }
 
-func OpenDirectoryUpdates(ctx context.Context, dir string, legacy *SQLiteCatalog) (*DirectoryUpdateCatalog, error) {
+func OpenDirectoryUpdates(ctx context.Context, dir string, legacy *SQLiteCatalog, extensions map[string]string) (*DirectoryUpdateCatalog, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, err
 	}
@@ -30,7 +31,7 @@ func OpenDirectoryUpdates(ctx context.Context, dir string, legacy *SQLiteCatalog
 	if err != nil {
 		return nil, err
 	}
-	c := &DirectoryUpdateCatalog{root: root}
+	c := &DirectoryUpdateCatalog{root: root, extensions: extensions}
 	for _, d := range []string{".admin", ".disabled"} {
 		if err = root.MkdirAll(d, 0755); err != nil {
 			root.Close()
@@ -110,7 +111,7 @@ func (c *DirectoryUpdateCatalog) GetPublicUpdate(ctx context.Context, name strin
 	if err != nil {
 		return DesktopManifest{}, err
 	}
-	return decodeFeedManifest(string(data))
+	return decodeFeedManifest(string(data), c.extensions)
 }
 func (c *DirectoryUpdateCatalog) history(name string) ([]UpdateFeed, error) {
 	data, _, err := c.read(filepath.Join(".admin", name), 64*1024*1024)
@@ -137,7 +138,7 @@ func (c *DirectoryUpdateCatalog) GetUpdateFeed(_ context.Context, name string) (
 	if err != nil {
 		return UpdateFeed{}, err
 	}
-	manifest, err := decodeFeedManifest(string(data))
+	manifest, err := decodeFeedManifest(string(data), c.extensions)
 	if err != nil {
 		return UpdateFeed{}, err
 	}
@@ -206,7 +207,7 @@ func (c *DirectoryUpdateCatalog) SaveUpdateFeed(ctx context.Context, name string
 	if !ValidUpdateName(name) || input.Enabled == nil || actor <= 0 || input.Revision < 0 || len([]rune(input.Description)) > 500 {
 		return UpdateFeed{}, ErrInvalidDesktopUpdate
 	}
-	if err := ValidateDesktopManifest(input.Manifest); err != nil {
+	if err := ValidateDesktopManifest(input.Manifest, c.extensions); err != nil {
 		return UpdateFeed{}, err
 	}
 	c.mu.Lock()
@@ -279,7 +280,7 @@ func (c *DirectoryUpdateCatalog) importLegacy(ctx context.Context, legacy *SQLit
 		}
 		history := []UpdateFeed{}
 		for rows.Next() {
-			record, e := scanFeed(rows, true)
+			record, e := legacy.scanFeed(rows, true)
 			if e != nil {
 				rows.Close()
 				return e

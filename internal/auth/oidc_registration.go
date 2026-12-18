@@ -57,6 +57,9 @@ func LoadOIDCClients(registrations []config.OIDCRegistration) (map[string]*OIDCC
 		}
 		clients[c.ClientID] = c
 	}
+	if len(clients) == 0 {
+		return nil, errors.New("no usable OIDC clients")
+	}
 	return clients, nil
 }
 

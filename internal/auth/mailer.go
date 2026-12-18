@@ -14,7 +14,7 @@ import (
 
 type Mailer interface {
 	SendPasswordChanged(context.Context, string) error
-	SendEmailCode(ctx context.Context, to, code, purpose string) error
+	SendEmailCode(ctx context.Context, to, code, purpose string, ttl time.Duration) error
 }
 
 type SMTPMailerConfig struct {
@@ -58,12 +58,16 @@ func NewSMTPMailer(cfg SMTPMailerConfig) Mailer {
 	}
 }
 
-func (m SMTPMailer) SendEmailCode(ctx context.Context, to, code, purpose string) error {
+func (m SMTPMailer) SendEmailCode(ctx context.Context, to, code, purpose string, ttl time.Duration) error {
 	action := map[string]string{"register": "create your account", "set": "set your password", "reset": "reset your password"}[purpose]
 	if action == "" {
 		action = "sign in"
 	}
-	return m.send(ctx, to, "Your "+m.brand+" verification code", fmt.Sprintf("Use %s to %s on %s. This code expires in 10 minutes. Never share it. If you did not request it, ignore this email.", code, action, m.brand))
+	expiry := fmt.Sprintf("%d minutes", ttl/time.Minute)
+	if ttl == time.Minute {
+		expiry = "1 minute"
+	}
+	return m.send(ctx, to, "Your "+m.brand+" verification code", fmt.Sprintf("Use %s to %s on %s. This code expires in %s. Never share it. If you did not request it, ignore this email.", code, action, m.brand, expiry))
 }
 
 func (m SMTPMailer) SendPasswordChanged(ctx context.Context, to string) error {
@@ -125,7 +129,7 @@ func (m SMTPMailer) send(ctx context.Context, to, subject, body string) error {
 
 type disabledMailer struct{}
 
-func (disabledMailer) SendEmailCode(context.Context, string, string, string) error {
+func (disabledMailer) SendEmailCode(context.Context, string, string, string, time.Duration) error {
 	return fmt.Errorf("email delivery is not configured")
 }
 

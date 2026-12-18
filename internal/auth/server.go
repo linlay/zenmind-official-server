@@ -18,11 +18,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/linlay/zenmind-official-server/internal/config"
 	"github.com/linlay/zenmind-official-server/internal/release"
 	"golang.org/x/crypto/bcrypt"
 )
 
 type Server struct {
+	loginPolicy        config.LoginPolicy
 	oidcClients        map[string]*OIDCClient
 	offlineAccessTTL   time.Duration
 	ssoBridgeHeader    string
@@ -35,14 +37,16 @@ type Server struct {
 	google             GoogleProvider
 	authLoginURL       string
 	authOrigin         string
-	authSuccessURL     string
 	authFailureURL     string
 	ssoBridgeToken     string
 	desktopSSOProvider string
 	desktopTicketTTL   time.Duration
 	identitySigner     *identityJWTSigner
 	marketServerURL    string
-	marketProxyToken   string
+	marketAPIPath      string
+	marketScope        string
+	nativeCallbackPath string
+	releasePolicy      config.ReleasePolicy
 	marketJWTAudience  string
 	marketJWTTTL       time.Duration
 	mailer             Mailer
@@ -55,6 +59,7 @@ type Server struct {
 }
 
 type ServerOptions struct {
+	Login              config.LoginPolicy
 	OIDCClients        map[string]*OIDCClient
 	OfflineAccessTTL   time.Duration
 	SSOHeaderPrefix    string
@@ -72,7 +77,10 @@ type ServerOptions struct {
 	DesktopTicketTTL   time.Duration
 	DesktopJWT         DesktopJWTConfig
 	MarketServerURL    string
-	MarketProxyToken   string
+	MarketAPIPath      string
+	MarketScope        string
+	NativeCallbackPath string
+	Release            config.ReleasePolicy
 	MarketJWTAudience  string
 	MarketJWTTTL       time.Duration
 	Mailer             Mailer
@@ -97,12 +105,9 @@ func NewServer(store Store, opts ServerOptions) *Server {
 	}
 	authLoginURL := strings.TrimSpace(opts.AuthLoginURL)
 	if authLoginURL == "" {
-		authLoginURL = "/login"
+		authLoginURL = "/"
 	}
 	marketJWTAudience := strings.TrimSpace(opts.MarketJWTAudience)
-	if marketJWTAudience == "" {
-		marketJWTAudience = "market"
-	}
 	marketJWTTTL := opts.MarketJWTTTL
 	if marketJWTTTL <= 0 {
 		marketJWTTTL = 90 * time.Second
@@ -124,14 +129,14 @@ func NewServer(store Store, opts ServerOptions) *Server {
 		}
 	}
 
+	// Both namespaces are stripped. Only the active one can authenticate.
+	var bridgeHeader string
+	var identityHeaders, namespaces []string
 	prefix := opts.SSOHeaderPrefix
-	if prefix == "" {
-		prefix = "X-Site"
+	if prefix != "" {
+		bridgeHeader = prefix + "-SSO-Bridge-Token"
+		namespaces = append(namespaces, prefix)
 	}
-	// Always strip the original deployment's identity headers too, even after
-	// switching namespaces. Only the configured bridge header is trusted.
-	var identityHeaders []string
-	namespaces := []string{prefix}
 	if legacy := opts.LegacyHeaderPrefix; legacy != "" && !strings.EqualFold(legacy, prefix) {
 		namespaces = append(namespaces, legacy)
 	}
@@ -144,9 +149,10 @@ func NewServer(store Store, opts ServerOptions) *Server {
 		opts.OfflineAccessTTL = 30 * time.Minute
 	}
 	return &Server{
+		loginPolicy:        opts.Login,
 		oidcClients:        opts.OIDCClients,
 		offlineAccessTTL:   opts.OfflineAccessTTL,
-		ssoBridgeHeader:    prefix + "-SSO-Bridge-Token",
+		ssoBridgeHeader:    bridgeHeader,
 		identityHeaders:    identityHeaders,
 		store:              store,
 		cookieName:         cookieName,
@@ -156,14 +162,16 @@ func NewServer(store Store, opts ServerOptions) *Server {
 		google:             google,
 		authLoginURL:       safeRelativeRedirect(authLoginURL),
 		authOrigin:         originFromURL(opts.AuthSuccessURL),
-		authSuccessURL:     strings.TrimSpace(opts.AuthSuccessURL),
 		authFailureURL:     strings.TrimSpace(opts.AuthFailureURL),
 		ssoBridgeToken:     strings.TrimSpace(opts.SSOBridgeToken),
 		desktopSSOProvider: normalizeDesktopSSOProvider(opts.DesktopSSOProvider),
 		desktopTicketTTL:   desktopTicketTTL,
 		identitySigner:     newIdentityJWTSigner(opts.DesktopJWT),
 		marketServerURL:    strings.TrimRight(strings.TrimSpace(opts.MarketServerURL), "/"),
-		marketProxyToken:   strings.TrimSpace(opts.MarketProxyToken),
+		marketScope:        opts.MarketScope,
+		marketAPIPath:      opts.MarketAPIPath,
+		nativeCallbackPath: opts.NativeCallbackPath,
+		releasePolicy:      opts.Release,
 		marketJWTAudience:  marketJWTAudience,
 		marketJWTTTL:       marketJWTTTL,
 		mailer:             mailer,
@@ -199,7 +207,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/google/start", s.googleStart)
 	mux.HandleFunc("GET /api/auth/google/callback", s.googleCallback)
 	mux.HandleFunc("GET /api/v1/auth/google/callback", s.googleCallback)
-	if !s.hasClientType("native") {
+	// Web-only installations must never reactivate the legacy ticket API.
+	if s.oidcClients == nil && s.nativeCallbackPath != "" {
 		mux.HandleFunc("GET /api/auth/google/desktop/start", s.googleDesktopStart)
 		mux.HandleFunc("GET /api/auth/desktop-sso/start", s.desktopSsoStart)
 		mux.HandleFunc("GET /api/auth/desktop-sso/continue", s.desktopSsoContinue)
@@ -247,7 +256,7 @@ func (s *Server) installers(w http.ResponseWriter, r *http.Request) {
 	}
 	visible := make([]release.Installer, 0, len(installers))
 	for _, installer := range installers {
-		if release.IsAllowedInstallerKey(installer.Key) {
+		if s.releasePolicy.Allows(installer.Key) {
 			visible = append(visible, installer)
 		}
 	}
@@ -288,11 +297,6 @@ type desktopOAuthContext struct {
 	DesktopState string
 }
 
-var allowedInstallerKeys = map[string]bool{
-	"mac":     true,
-	"windows": true,
-}
-
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !s.requireValidOrigin(w, r) {
 		return
@@ -303,7 +307,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rateKey := "admin:" + s.requestIP(r) + ":" + normalizeEmail(req.Email)
-	if !s.rateLimiter.allow(rateKey, 5, 15*time.Minute, s.now()) {
+	if !s.rateLimiter.allow(rateKey, s.loginPolicy.AdminLogin, s.now()) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many login attempts. Please try again later.")
 		return
 	}
@@ -364,8 +368,8 @@ func (s *Server) emailCodeStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now()
-	if !s.rateLimiter.allow("email-send:address:"+email, 3, 15*time.Minute, now) ||
-		!s.rateLimiter.allow("email-send:ip:"+s.requestIP(r), 10, 15*time.Minute, now) {
+	if !s.rateLimiter.allow("email-send:address:"+email, s.loginPolicy.EmailSendAddress, now) ||
+		!s.rateLimiter.allow("email-send:ip:"+s.requestIP(r), s.loginPolicy.EmailSendIP, now) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many verification requests. Please try again later.")
 		return
 	}
@@ -375,12 +379,12 @@ func (s *Server) emailCodeStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "server_error", "Unable to create verification code.")
 		return
 	}
-	expiresAt := s.now().UTC().Add(10 * time.Minute)
+	expiresAt := now.UTC().Add(s.loginPolicy.EmailCodeTTL)
 	if err := s.store.SaveEmailCode(r.Context(), email, purposeHash(email, code, req.Purpose), expiresAt); err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error", "Unable to save verification code.")
 		return
 	}
-	if err := s.mailer.SendEmailCode(r.Context(), email, code, req.Purpose); err != nil {
+	if err := s.mailer.SendEmailCode(r.Context(), email, code, req.Purpose, s.loginPolicy.EmailCodeTTL); err != nil {
 		writeError(w, http.StatusInternalServerError, "email_not_configured", "Unable to send verification email.")
 		return
 	}
@@ -399,7 +403,7 @@ func (s *Server) emailCodeVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	email := normalizeEmail(req.Email)
 	code := strings.TrimSpace(req.Code)
-	if !s.rateLimiter.allow("email-verify:"+s.requestIP(r)+":"+email, 10, 15*time.Minute, s.now()) {
+	if !s.rateLimiter.allow("email-verify:"+s.requestIP(r)+":"+email, s.loginPolicy.EmailVerify, s.now()) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many verification attempts. Please try again later.")
 		return
 	}
@@ -449,11 +453,11 @@ func (s *Server) downloadStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	totals := map[string]int64{}
-	for key := range allowedInstallerKeys {
+	for _, key := range s.releasePolicy.InstallerKeys {
 		totals[key] = 0
 	}
 	for _, stat := range stats {
-		if allowedInstallerKeys[stat.InstallerKey] {
+		if s.releasePolicy.Allows(stat.InstallerKey) {
 			totals[stat.InstallerKey] = stat.Total
 		}
 	}
@@ -467,7 +471,7 @@ func (s *Server) downloadEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	installerKey := strings.TrimSpace(req.InstallerKey)
-	if !allowedInstallerKeys[installerKey] {
+	if !s.releasePolicy.Allows(installerKey) {
 		writeError(w, http.StatusBadRequest, "invalid_installer", "Unknown installer.")
 		return
 	}
@@ -487,7 +491,7 @@ func (s *Server) googleStart(w http.ResponseWriter, r *http.Request) {
 		s.redirectFailure(w, r, "google_not_configured")
 		return
 	}
-	if !s.rateLimiter.allow("google:"+s.requestIP(r), 30, 15*time.Minute, s.now()) {
+	if !s.rateLimiter.allow("google:"+s.requestIP(r), s.loginPolicy.GoogleStart, s.now()) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many login attempts. Please try again later.")
 		return
 	}
@@ -505,7 +509,7 @@ func (s *Server) googleDesktopStart(w http.ResponseWriter, r *http.Request) {
 
 	callbackURL := strings.TrimSpace(r.URL.Query().Get("callback"))
 	desktopState := strings.TrimSpace(r.URL.Query().Get("state"))
-	if !isAllowedDesktopCallbackURL(callbackURL) || desktopState == "" {
+	if !isAllowedDesktopCallbackURL(callbackURL, s.nativeCallbackPath) || desktopState == "" {
 		writeError(w, http.StatusBadRequest, "invalid_request", "Desktop callback and state are required.")
 		return
 	}
@@ -535,7 +539,7 @@ func (s *Server) startGoogleOAuth(w http.ResponseWriter, r *http.Request, reques
 	}
 	request.Nonce = nonce
 	request.CodeVerifier = codeVerifier
-	request.ExpiresAt = s.now().UTC().Add(10 * time.Minute)
+	request.ExpiresAt = s.now().UTC().Add(s.loginPolicy.OAuthStateTTL)
 	if request.ReturnTo == "" {
 		request.ReturnTo = "/"
 	}
@@ -614,7 +618,7 @@ func (s *Server) googleCallback(w http.ResponseWriter, r *http.Request) {
 func (s *Server) desktopSsoStart(w http.ResponseWriter, r *http.Request) {
 	callbackURL := strings.TrimSpace(r.URL.Query().Get("callback"))
 	desktopState := strings.TrimSpace(r.URL.Query().Get("state"))
-	if !isAllowedDesktopCallbackURL(callbackURL) || desktopState == "" {
+	if !isAllowedDesktopCallbackURL(callbackURL, s.nativeCallbackPath) || desktopState == "" {
 		s.recordLogin(r, LoginLog{AuthMethod: s.desktopSSOAuthMethod(), LoginResult: "failure", FailureReason: "invalid_desktop_callback"})
 		writeError(w, http.StatusBadRequest, "invalid_request", "Desktop callback and state are required.")
 		return
@@ -1010,7 +1014,7 @@ func safeRelativeRedirect(value string) string {
 }
 
 func (s *Server) marketProxy(w http.ResponseWriter, r *http.Request) {
-	if s.marketServerURL == "" || !s.identitySigner.configured() {
+	if s.marketServerURL == "" || s.marketAPIPath == "" || s.marketScope == "" || s.marketJWTAudience == "" || !s.identitySigner.configured() {
 		writeError(w, http.StatusServiceUnavailable, "market_not_configured", "Market proxy is not configured.")
 		return
 	}
@@ -1043,7 +1047,7 @@ func (s *Server) marketProxy(w http.ResponseWriter, r *http.Request) {
 			subject,
 			s.now(),
 			[]string{s.marketJWTAudience},
-			"market",
+			s.marketScope,
 			s.marketJWTTTL,
 		)
 		if signErr != nil {
@@ -1066,7 +1070,7 @@ func (s *Server) marketProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		req.URL.Scheme = target.Scheme
 		req.URL.Host = target.Host
-		req.URL.Path = singleJoiningSlash(target.Path, "/api"+suffix)
+		req.URL.Path = singleJoiningSlash(target.Path, singleJoiningSlash(s.marketAPIPath, suffix))
 		req.URL.RawQuery = r.URL.RawQuery
 		req.Host = target.Host
 		s.stripIdentityHeaders(req.Header)
@@ -1155,7 +1159,7 @@ func (s *Server) desktopSSOAuthMethod() string {
 }
 
 func (s *Server) isTrustedSsoBridgeRequest(r *http.Request) bool {
-	return s.ssoBridgeToken != "" && strings.TrimSpace(r.Header.Get(s.ssoBridgeHeader)) == s.ssoBridgeToken
+	return s.ssoBridgeHeader != "" && s.ssoBridgeToken != "" && strings.TrimSpace(r.Header.Get(s.ssoBridgeHeader)) == s.ssoBridgeToken
 }
 
 func (s *Server) sessionCookie(token string, expiresAt time.Time) *http.Cookie {
@@ -1222,8 +1226,8 @@ func (s *Server) oauthStateCookie(state string) *http.Cookie {
 		Name:     s.oauthStateCookieName(),
 		Value:    state,
 		Path:     "/",
-		Expires:  s.now().UTC().Add(10 * time.Minute),
-		MaxAge:   int((10 * time.Minute).Seconds()),
+		Expires:  s.now().UTC().Add(s.loginPolicy.OAuthStateTTL),
+		MaxAge:   int(s.loginPolicy.OAuthStateTTL.Seconds()),
 		HttpOnly: true,
 		Secure:   s.cookieSecure,
 		SameSite: http.SameSiteLaxMode,
@@ -1247,8 +1251,8 @@ func (s *Server) desktopOAuthCookie(name, value string) *http.Cookie {
 		Name:     name,
 		Value:    value,
 		Path:     "/",
-		Expires:  s.now().UTC().Add(10 * time.Minute),
-		MaxAge:   int((10 * time.Minute).Seconds()),
+		Expires:  s.now().UTC().Add(s.loginPolicy.OAuthStateTTL),
+		MaxAge:   int(s.loginPolicy.OAuthStateTTL.Seconds()),
 		HttpOnly: true,
 		Secure:   s.cookieSecure,
 		SameSite: http.SameSiteLaxMode,
@@ -1268,8 +1272,8 @@ func (s *Server) desktopSsoBridgeCookie(name, value string) *http.Cookie {
 		Name:     name,
 		Value:    value,
 		Path:     "/",
-		Expires:  s.now().UTC().Add(10 * time.Minute),
-		MaxAge:   int((10 * time.Minute).Seconds()),
+		Expires:  s.now().UTC().Add(s.loginPolicy.OAuthStateTTL),
+		MaxAge:   int(s.loginPolicy.OAuthStateTTL.Seconds()),
 		HttpOnly: true,
 		Secure:   s.cookieSecure,
 		SameSite: http.SameSiteLaxMode,
@@ -1294,7 +1298,7 @@ func (s *Server) readDesktopSsoBridgeContext(r *http.Request) (desktopOAuthConte
 		CallbackURL:  strings.TrimSpace(callbackCookie.Value),
 		DesktopState: strings.TrimSpace(desktopStateCookie.Value),
 	}
-	if context.DesktopState == "" || !isAllowedDesktopCallbackURL(context.CallbackURL) {
+	if context.DesktopState == "" || !isAllowedDesktopCallbackURL(context.CallbackURL, s.nativeCallbackPath) {
 		return desktopOAuthContext{}, true, fmt.Errorf("invalid desktop sso bridge cookie")
 	}
 	return context, true, nil
@@ -1321,13 +1325,13 @@ func (s *Server) readDesktopOAuthContext(r *http.Request) (desktopOAuthContext, 
 		CallbackURL:  strings.TrimSpace(callbackCookie.Value),
 		DesktopState: strings.TrimSpace(desktopStateCookie.Value),
 	}
-	if context.OAuthState == "" || context.DesktopState == "" || !isAllowedDesktopCallbackURL(context.CallbackURL) {
+	if context.OAuthState == "" || context.DesktopState == "" || !isAllowedDesktopCallbackURL(context.CallbackURL, s.nativeCallbackPath) {
 		return desktopOAuthContext{}, true, fmt.Errorf("invalid desktop oauth cookie")
 	}
 	return context, true, nil
 }
 
-func isAllowedDesktopCallbackURL(value string) bool {
+func isAllowedDesktopCallbackURL(value, callbackPath string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(value))
 	if err != nil {
 		return false
@@ -1340,7 +1344,7 @@ func isAllowedDesktopCallbackURL(value string) bool {
 	if err != nil || port <= 0 || port > 65535 {
 		return false
 	}
-	if parsed.Path != "/api/auth/oidc/callback" {
+	if callbackPath == "" || parsed.EscapedPath() != callbackPath || parsed.ForceQuery || strings.Contains(value, "#") {
 		return false
 	}
 	return parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == ""
@@ -1374,17 +1378,10 @@ func (s *Server) redirectDesktopFailure(w http.ResponseWriter, r *http.Request, 
 	http.Redirect(w, r, buildDesktopCallbackURL(desktopContext, map[string]string{"error": reason}), http.StatusFound)
 }
 
-func (s *Server) successURL() string {
-	if s.authSuccessURL != "" {
-		return s.authSuccessURL
-	}
-	return "/login"
-}
-
 func (s *Server) failureURL(reason string) string {
 	target := s.authFailureURL
 	if target == "" {
-		target = "/login"
+		target = s.authLoginURL
 	}
 	parsed, err := url.Parse(target)
 	if err != nil {

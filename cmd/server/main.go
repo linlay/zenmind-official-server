@@ -30,7 +30,7 @@ func run() error {
 	if cfg.SMTPPassword != "" && cfg.SMTPUsername == "" {
 		log.Print("email delivery disabled: set SMTP_USERNAME alongside SMTP_PASSWORD")
 	}
-	oidc, err := config.LoadOIDCRegistrations()
+	oidc, err := cfg.Access.LoadOIDCRegistrations()
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func run() error {
 		return err
 	}
 
-	installerCatalog, err := release.OpenSQLite(ctx, cfg.SQLiteDBPath)
+	installerCatalog, err := release.OpenSQLite(ctx, cfg.SQLiteDBPath, cfg.Release)
 	if err != nil {
 		return err
 	}
@@ -81,13 +81,14 @@ func run() error {
 		return err
 	}
 
-	updateFiles, err := release.OpenDirectoryUpdates(ctx, cfg.UpdatesDir, installerCatalog)
+	updateFiles, err := release.OpenDirectoryUpdates(ctx, cfg.UpdatesDir, installerCatalog, cfg.Release.ArtifactExtensions)
 	if err != nil {
 		return err
 	}
 	defer updateFiles.Close()
 
 	app := auth.NewServer(store, auth.ServerOptions{
+		Login:              cfg.Login,
 		OIDCClients:        clients,
 		SSOHeaderPrefix:    cfg.SSOHeaderPrefix,
 		LegacyHeaderPrefix: cfg.LegacyHeaderPrefix,
@@ -119,22 +120,26 @@ func run() error {
 		DesktopSSOProvider: cfg.DesktopSSOProvider,
 		DesktopTicketTTL:   cfg.DesktopSSOTicketTTL,
 		DesktopJWT: auth.DesktopJWTConfig{
-			PrivateKeyFile:   cfg.SSOJWTPrivateKeyFile,
-			PrivateKeyPEM:    cfg.SSOJWTPrivateKeyPEM,
-			Issuer:           cfg.SSOJWTIssuer,
-			Audiences:        cfg.SSOJWTAudiences,
-			ServiceAudience:  cfg.ServiceAudience,
-			UsePublicSubject: cfg.SSOJWTSubjectFormat == "uuid",
-			KeyID:            cfg.SSOJWTKeyID,
-			TTL:              cfg.SSOJWTTTL,
+			PrivateKeyFile:       cfg.SSOJWTPrivateKeyFile,
+			PrivateKeyPEM:        cfg.SSOJWTPrivateKeyPEM,
+			Issuer:               cfg.SSOJWTIssuer,
+			Audiences:            cfg.SSOJWTAudiences,
+			ServiceAudience:      cfg.ServiceAudience,
+			SessionServiceScopes: cfg.Access.SessionServiceScopes,
+			UsePublicSubject:     cfg.SSOJWTSubjectFormat == "uuid",
+			KeyID:                cfg.SSOJWTKeyID,
+			TTL:                  cfg.SSOJWTTTL,
 		},
-		MarketServerURL:   cfg.MarketServerURL,
-		MarketProxyToken:  cfg.MarketProxyToken,
-		MarketJWTAudience: cfg.MarketJWTAudience,
-		MarketJWTTTL:      cfg.MarketJWTTTL,
-		InstallerCatalog:  installerCatalog,
-		DesktopUpdates:    updateFiles,
-		DownloadStore:     downloadStore,
+		MarketServerURL:    cfg.MarketServerURL,
+		MarketAPIPath:      cfg.MarketAPIPath,
+		MarketScope:        cfg.MarketScope,
+		Release:            cfg.Release,
+		NativeCallbackPath: cfg.Access.NativeCallbackPath,
+		MarketJWTAudience:  cfg.MarketJWTAudience,
+		MarketJWTTTL:       cfg.MarketJWTTTL,
+		InstallerCatalog:   installerCatalog,
+		DesktopUpdates:     updateFiles,
+		DownloadStore:      downloadStore,
 		Mailer: auth.NewSMTPMailer(auth.SMTPMailerConfig{
 			BrandName: cfg.BrandName,
 			Host:      cfg.SMTPHost,

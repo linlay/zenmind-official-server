@@ -98,8 +98,8 @@ func (s *Server) password(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now().UTC()
-	if !s.rateLimiter.allow("password:ip:"+s.requestIP(r), 50, 15*time.Minute, now) ||
-		!s.rateLimiter.allow("password:"+op+":"+email, 10, 15*time.Minute, now) {
+	if !s.rateLimiter.allow("password:ip:"+s.requestIP(r), s.loginPolicy.PasswordIP, now) ||
+		!s.rateLimiter.allow("password:"+op+":"+email, s.loginPolicy.PasswordAddress, now) {
 		writeError(w, 429, "rate_limited", "Too many attempts. Try again later.")
 		return
 	}

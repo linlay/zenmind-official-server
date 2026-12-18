@@ -30,6 +30,17 @@ func TestConfiguredBridgeAndHeaderFiltering(t *testing.T) {
 	}
 }
 
+func TestMissingBridgeNamespaceDoesNotAuthenticate(t *testing.T) {
+	s := NewServer(newMemoryStore(), ServerOptions{LegacyHeaderPrefix: "X-Old", SSOBridgeToken: "test"})
+	r := httptest.NewRequest("GET", "/", nil)
+	for _, prefix := range []string{"X-Old", "X-Site", ""} {
+		r.Header.Set(prefix+"-SSO-Bridge-Token", "test")
+	}
+	if s.isTrustedSsoBridgeRequest(r) {
+		t.Fatal("accepted a bridge token without an active namespace")
+	}
+}
+
 func TestBrandedMailHeaders(t *testing.T) {
 	const name = "示例 Site"
 	m := NewSMTPMailer(SMTPMailerConfig{BrandName: name, Host: "smtp.example.test", Username: "sender@example.test", Password: "test"}).(SMTPMailer)

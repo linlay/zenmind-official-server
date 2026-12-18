@@ -50,6 +50,7 @@ func avatarTestServer(
 	store.mu.Unlock()
 
 	server := NewServer(store, ServerOptions{
+		Login:        testLogin,
 		CookieName:   "test_session",
 		SessionTTL:   time.Hour,
 		DesktopJWT:   testDesktopJWTConfig(t),

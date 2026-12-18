@@ -20,6 +20,7 @@ func TestUpsertFileCopiesInstallerAndWritesCatalog(t *testing.T) {
 	}
 
 	installer, err := UpsertFile(ctx, UpsertFileOptions{
+		Policy:      testPolicy,
 		DBPath:      filepath.Join(tempDir, "data.sqlite"),
 		ReleaseRoot: filepath.Join(tempDir, "releases"),
 		Key:         "windows",
@@ -74,6 +75,7 @@ func TestUpsertFileRejectsConflictingTargetWithoutReplace(t *testing.T) {
 	}
 
 	_, err := UpsertFile(ctx, UpsertFileOptions{
+		Policy:      testPolicy,
 		DBPath:      filepath.Join(tempDir, "data.sqlite"),
 		ReleaseRoot: filepath.Join(tempDir, "releases"),
 		Key:         "windows",
@@ -86,6 +88,7 @@ func TestUpsertFileRejectsConflictingTargetWithoutReplace(t *testing.T) {
 	}
 
 	installer, err := UpsertFile(ctx, UpsertFileOptions{
+		Policy:      testPolicy,
 		DBPath:      filepath.Join(tempDir, "data.sqlite"),
 		ReleaseRoot: filepath.Join(tempDir, "releases"),
 		Key:         "windows",
@@ -120,6 +123,7 @@ func TestUpsertFileRepairsExistingFileMode(t *testing.T) {
 	}
 
 	if _, err := UpsertFile(ctx, UpsertFileOptions{
+		Policy:      testPolicy,
 		DBPath:      filepath.Join(tempDir, "data.sqlite"),
 		ReleaseRoot: filepath.Join(tempDir, "releases"),
 		Key:         "mac",
@@ -139,7 +143,7 @@ func TestUpsertFileRepairsExistingFileMode(t *testing.T) {
 }
 
 func TestUpsertFileRejectsInvalidKey(t *testing.T) {
-	_, err := UpsertFile(context.Background(), UpsertFileOptions{Key: "linux"})
+	_, err := UpsertFile(context.Background(), UpsertFileOptions{Policy: testPolicy, Key: "linux"})
 	if !errors.Is(err, ErrInvalidInstallerKey) {
 		t.Fatalf("expected invalid key, got %v", err)
 	}

@@ -16,6 +16,11 @@ const (
 )
 
 type Config struct {
+	Login                 LoginPolicy
+	Access                AccessPolicy
+	Release               ReleasePolicy
+	MarketAPIPath         string
+	MarketScope           string
 	OfflineAccessTTL      time.Duration
 	BrandName             string
 	SSOHeaderPrefix       string
@@ -61,13 +66,12 @@ type Config struct {
 	SMTPPassword          string
 	SMTPFrom              string
 	MarketServerURL       string
-	MarketProxyToken      string
 	SQLiteDBPath          string
 	UpdatesDir            string
 }
 
 func FromEnv() (Config, error) {
-	defaults, err := loadDefaults()
+	defaults, err := loadBrand()
 	if err != nil {
 		return Config{}, err
 	}
@@ -76,12 +80,17 @@ func FromEnv() (Config, error) {
 		return Config{}, errors.New("OFFLINE_ACCESS_TOKEN_TTL must be a positive whole number of seconds")
 	}
 	cfg := Config{
+		Login:                 defaults.Login,
+		Access:                defaults.Access,
+		Release:               defaults.Release,
+		MarketAPIPath:         env("MARKET_API_PATH", defaults.MarketAPIPath),
+		MarketScope:           env("MARKET_JWT_SCOPE", defaults.MarketScope),
 		OfflineAccessTTL:      ttl,
 		Addr:                  env("APP_ADDR", ":8080"),
 		CookieName:            env("COOKIE_NAME", defaults.CookieName),
 		CookieSecure:          envBool("COOKIE_SECURE", true),
 		SessionTTL:            envDuration("SESSION_TTL", 24*time.Hour),
-		TrustedProxyCIDRs:     csvEnv("TRUSTED_PROXY_CIDRS", "172.20.0.0/16"),
+		TrustedProxyCIDRs:     csvEnv("TRUSTED_PROXY_CIDRS", strings.Join(defaults.TrustedProxyCIDRs, ",")),
 		GoogleClientID:        os.Getenv("GOOGLE_CLIENT_ID"),
 		GoogleDesktopID:       os.Getenv("GOOGLE_DESKTOP_CLIENT_ID"),
 		GoogleSecret:          os.Getenv("GOOGLE_CLIENT_SECRET"),
@@ -96,11 +105,11 @@ func FromEnv() (Config, error) {
 		SSOJWTSubjectFormat:   env("SSO_JWT_SUBJECT_FORMAT", "legacy"),
 		SSOJWTKeyID:           env("SSO_JWT_KEY_ID", "default"),
 		SSOJWTTTL:             envDuration("SSO_JWT_TTL", 12*time.Hour),
-		MarketJWTAudience:     env("MARKET_JWT_AUDIENCE", "market"),
+		MarketJWTAudience:     env("MARKET_JWT_AUDIENCE", defaults.MarketAudience),
 		MarketJWTTTL:          envDuration("MARKET_JWT_TTL", 90*time.Second),
-		AuthLoginURL:          env("AUTH_LOGIN_URL", "/login"),
-		AuthSuccessURL:        env("AUTH_SUCCESS_URL", "http://localhost:5173/login"),
-		AuthFailureURL:        env("AUTH_FAILURE_URL", "http://localhost:5173/login"),
+		AuthLoginURL:          env("AUTH_LOGIN_URL", defaults.AuthLoginURL),
+		AuthSuccessURL:        env("AUTH_SUCCESS_URL", defaults.AuthSuccessURL),
+		AuthFailureURL:        env("AUTH_FAILURE_URL", defaults.AuthFailureURL),
 		AuthPublicOrigin:      strings.TrimRight(strings.TrimSpace(os.Getenv("AUTH_PUBLIC_ORIGIN")), "/"),
 		AvatarProxyEnabled:    envBool("AVATAR_PROXY_ENABLED", false),
 		AvatarUpstreamOrigins: csvEnv("AVATAR_UPSTREAM_ORIGINS", ""),
@@ -108,13 +117,12 @@ func FromEnv() (Config, error) {
 		AvatarCacheTTL:        envDuration("AVATAR_CACHE_TTL", 24*time.Hour),
 		AvatarFetchTimeout:    envDuration("AVATAR_FETCH_TIMEOUT", 10*time.Second),
 		AvatarMaxBytes:        envInt64("AVATAR_MAX_BYTES", 1024*1024),
-		SMTPHost:              env("SMTP_HOST", "smtp.gmail.com"),
+		SMTPHost:              env("SMTP_HOST", defaults.SMTPHost),
 		SMTPPort:              env("SMTP_PORT", "587"),
 		SMTPUsername:          os.Getenv("SMTP_USERNAME"),
 		SMTPPassword:          os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:              os.Getenv("SMTP_FROM"),
 		MarketServerURL:       strings.TrimRight(env("MARKET_SERVER_URL", defaults.MarketServerURL), "/"),
-		MarketProxyToken:      os.Getenv("MARKET_PROXY_TOKEN"),
 		SQLiteDBPath:          env(sqliteDBPathEnv, defaultSQLiteDBPath),
 		UpdatesDir:            env("UPDATES_DIR", "/data/updates"),
 	}
@@ -136,6 +144,9 @@ func FromEnv() (Config, error) {
 			return cfg, errors.New("DATABASE_URL or MYSQL_PASSWORD is required")
 		}
 		database := env("MYSQL_DATABASE", defaults.MySQLDatabase)
+		if user == "" || database == "" {
+			return cfg, errors.New("MySQL user and database must be configured")
+		}
 		cfg.DatabaseURL = fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&charset=utf8mb4&collation=utf8mb4_unicode_ci", user, password, host, port, database)
 	}
 

@@ -1,12 +1,25 @@
 # Server configuration
 
-Keep client registrations under `oidc/clients/` and deployment credentials in `secrets/`. Git ignores the contents of `secrets/`. The default container signing key is `/configs/secrets/zenmind-sso-jwt-private.pem`. Keep the root `.env` and runtime data in `../data/` separate from client files.
+Keep client registrations under `oidc/clients/` and deployment credentials in `secrets/`. Git ignores the contents of `secrets/`. The sample environment points to `/configs/secrets/zenmind-sso-jwt-private.pem`. Keep the root `.env` and runtime data in `../data/` separate from client files.
+
+## Deployment settings
+
+Start with a copy of [brand.yaml](brand.yaml). Set `BRAND_CONFIG_FILE` to that file and restart the server after edits. Use the same deployment file for `releasectl`. The Compose mount maps `./configs` on the host to `/configs` in the container. Host tools need a host path.
+
+- `name` controls the display name. Leave the cookie, header and audience identifiers unchanged to preserve existing integrations. Match the website's `SSO_HEADER_PREFIX` and Market upstream with the API settings.
+- `login.email_code_ttl` sets the stored code lifetime and the email text in whole minutes. `login.oauth_state_ttl` sets the OAuth request and state cookie lifetime. Each rate limit requires a positive request count and a positive window in whole seconds.
+- `access.allowed_service_scopes` lists permitted service names. Adding one here alone grants no access. Each list must contain unique values. Keep OIDC scopes such as `profile` in the client’s `allowed_scopes`.
+- `access.native_service_scopes` is inherited by native registrations that omit `service_scopes`. **Existing client files with an explicit list keep it.** Remove that field to inherit the deployment policy. Use `service_scopes: []` to grant no additional services.
+- `access.session_service_scopes` controls the separate website session exchange at `POST /api/auth/desktop-sso/token`. Mobile clients receive `profile` plus this list. An empty list leaves only `profile`.
+- `market_api_path` or `MARKET_API_PATH` sets the upstream API prefix. The default maps `/api/market/example` to `/api/example` on `market_server_url`.
+- `market_scope` and `market_audience` apply only to gateway JWTs for the Market upstream. Their overrides are `MARKET_JWT_SCOPE` and `MARKET_JWT_AUDIENCE`.
+- `release` controls publishing, catalog keys, statistics and supported manifest artifacts. See [installer releases](../README.md#installer-releases) for paths and overrides.
 
 ## OIDC clients
 
 Compose sets `OIDC_CLIENT_CONFIG_DIR=/configs/oidc/clients` by default. Set `OIDC_CLIENT_CONFIG_DIR=configs/oidc/clients` when running from the repository root. At startup the issuer reads one registration per visible `.yml` or `.yaml` file in that directory. Filenames carry no permissions. Restart after changing configuration. Already signed tokens retain their expiration times.
 
-Every registration declares `client_type` and a unique `client_id`. Only `enabled: true` activates a registration. Keep at least one `native` registration enabled to retire the old Desktop ticket routes. Native clients use the existing system-browser flow with a dynamic loopback port. Web clients use an exact `redirect_uri` and a dedicated `session_status_token_file`.
+Every registration declares `client_type` and a unique `client_id`. Only `enabled: true` activates a registration. Enable at least one usable client. A Web-only configuration keeps old Desktop ticket routes disabled. Native clients use the system browser with HTTP, `localhost` or `127.0.0.1`, an explicit loopback port and an exact path. The native-only `callback_path` field overrides `access.native_callback_path`. Do not include a query or fragment. Web clients use an exact `redirect_uri` and a dedicated `session_status_token_file`.
 
 ### Adding a Web client
 
@@ -39,7 +52,7 @@ Use positive whole seconds in Go duration syntax, such as `30m` or `24h`.
 | --- | --- |
 | `grant_types` | Authorization code and refresh only. An explicit list replaces these defaults. |
 | `allowed_scopes` | Native clients may request `openid profile email`, Web clients `openid email`. The issuer checks permissions again on refresh. |
-| `service_scopes` | Native access tokens include `market tunnel kanban im`. Use a subset or an empty list to reduce permissions. |
+| `service_scopes` | Native clients inherit `access.native_service_scopes`. Explicit lists must be a subset of `access.allowed_service_scopes`. |
 | `authorization_code_ttl` | Inherits `DESKTOP_SSO_TICKET_TTL`, normally 2 minutes. |
 | `id_token_ttl` | Native 24 hours, Web 36 hours. |
 | `access_token_ttl` | Native inherits `SSO_JWT_TTL`. Web UserInfo tokens last 5 minutes. |

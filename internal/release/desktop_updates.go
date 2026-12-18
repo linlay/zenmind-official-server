@@ -36,7 +36,7 @@ var desktopVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*
 var desktopLocalePattern = regexp.MustCompile(`^[a-z]{2}(-[A-Za-z]{2,8})?$`)
 var desktopHashPattern = regexp.MustCompile(`^[a-fA-F0-9]{64}$`)
 
-func ValidateDesktopManifest(m DesktopManifest) error {
+func ValidateDesktopManifest(m DesktopManifest, extensions map[string]string) error {
 	invalid := func(field string) error { return fmt.Errorf("%w: %s", ErrInvalidDesktopUpdate, field) }
 	if m.SchemaVersion != 1 || !desktopProductPattern.MatchString(m.ProductID) {
 		return invalid("schemaVersion or productId")
@@ -68,17 +68,12 @@ func ValidateDesktopManifest(m DesktopManifest) error {
 			}
 		}
 	}
-	if len(m.Artifacts) == 0 || len(m.Artifacts) > 4 {
+	if len(m.Artifacts) == 0 || len(m.Artifacts) > len(extensions) {
 		return invalid("artifacts")
 	}
 	for platform, artifact := range m.Artifacts {
-		extension := ""
-		switch platform {
-		case "darwin-arm64", "darwin-x64":
-			extension = ".zip"
-		case "win32-arm64", "win32-x64":
-			extension = ".exe"
-		default:
+		extension := extensions[platform]
+		if extension == "" {
 			return invalid("artifact platform")
 		}
 		u, err := url.Parse(artifact.URL)

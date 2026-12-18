@@ -17,8 +17,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/linlay/zenmind-official-server/internal/config"
 	"github.com/linlay/zenmind-official-server/internal/release"
 )
+
+var testLimit = config.RateLimit{Requests: 20, Window: time.Minute}
+var testLogin = config.LoginPolicy{
+	EmailCodeTTL: 7 * time.Minute, OAuthStateTTL: 3 * time.Minute,
+	AdminLogin: testLimit, EmailSendAddress: testLimit, EmailSendIP: testLimit,
+	EmailVerify: testLimit, PasswordIP: testLimit, PasswordAddress: testLimit,
+	GoogleStart: testLimit, WebAuthorize: testLimit,
+}
 
 func TestEnsureInitialAdminIsIdempotent(t *testing.T) {
 	store := newMemoryStore()
@@ -134,6 +143,37 @@ func TestEmailCodeStartSendsCode(t *testing.T) {
 	if len(store.codes) != 1 || store.codes[0].email != "new@example.com" {
 		t.Fatalf("unexpected stored codes: %#v", store.codes)
 	}
+}
+
+func TestCustomLoginPolicy(t *testing.T) {
+	now := time.Now().UTC()
+	store, mailer := newMemoryStore(), &fakeMailer{}
+	login := testLogin
+	login.EmailSendAddress = config.RateLimit{Requests: 1, Window: 45 * time.Minute}
+	server := NewServer(store, ServerOptions{Login: login, Mailer: mailer})
+	server.now = func() time.Time { return now }
+	handler := server.Routes()
+	send := func(want int) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/auth/email-code/start", strings.NewReader(`{"email":"mail@example.test"}`))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("got %d, want %d", rec.Code, want)
+		}
+	}
+	send(http.StatusOK)
+	if len(store.codes) != 1 || store.codes[0].expiresAt.Sub(now) != login.EmailCodeTTL || mailer.ttl != login.EmailCodeTTL {
+		t.Fatal("stored and mailed verification lifetimes must both follow the login policy")
+	}
+	cookie := server.oauthStateCookie("state")
+	if cookie.Expires.Sub(now) != login.OAuthStateTTL || cookie.MaxAge != int(login.OAuthStateTTL.Seconds()) {
+		t.Fatal("OAuth cookie lifetime did not follow policy")
+	}
+	now = now.Add(44 * time.Minute)
+	send(http.StatusTooManyRequests)
+	now = now.Add(time.Minute)
+	send(http.StatusOK)
 }
 
 func TestEmailCodeVerifyCreatesSessionAndConsumesCode(t *testing.T) {
@@ -436,6 +476,8 @@ func TestDownloadEventRejectsUnknownInstaller(t *testing.T) {
 
 func TestInstallersReturnsCatalogEntries(t *testing.T) {
 	server := NewServer(newMemoryStore(), ServerOptions{
+		Login:   testLogin,
+		Release: testRelease,
 		InstallerCatalog: staticInstallerCatalog{
 			installers: []release.Installer{
 				{
@@ -915,7 +957,7 @@ func TestDesktopSSOStartCreatesTicketAndBearerSession(t *testing.T) {
 	if claims["iss"] != "https://official.example.test" || claims["sub"] != "user:2" {
 		t.Fatalf("unexpected JWT claims: %#v", claims)
 	}
-	if claims["scope"] != desktopSsoScope {
+	if claims["scope"] != "profile market tunnel kanban im" {
 		t.Fatalf("unexpected JWT scope: %#v", claims["scope"])
 	}
 	for _, key := range []string{"auth_provider", "auth_sub", "sid", "user_id", "email", "name", "picture", "role"} {
@@ -1278,13 +1320,16 @@ func TestMarketProxyStripsSpoofedIdentityAndInjectsShortJWT(t *testing.T) {
 	store.users[1] = user
 	store.mu.Unlock()
 	server := NewServer(store, ServerOptions{
+		Login:              testLogin,
 		CookieName:         "test_session",
 		SessionTTL:         time.Hour,
 		DesktopJWT:         testDesktopJWTConfig(t),
 		SSOHeaderPrefix:    "X-Example",
 		LegacyHeaderPrefix: "X-ZenMind",
 		MarketServerURL:    market.URL,
+		MarketAPIPath:      "/shop",
 		MarketJWTAudience:  "market",
+		MarketScope:        "catalog:read",
 		MarketJWTTTL:       90 * time.Second,
 		AvatarProxy: AvatarProxyConfig{
 			Enabled:        true,
@@ -1309,7 +1354,7 @@ func TestMarketProxyStripsSpoofedIdentityAndInjectsShortJWT(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
 	}
-	if receivedPath != "/api/v1/catalog?kind=skill" {
+	if receivedPath != "/shop/v1/catalog?kind=skill" {
 		t.Fatalf("market path = %q", receivedPath)
 	}
 	if received.Get("X-ZenMind-User-ID") != "" || received.Get("X-Forwarded-User") != "" || received.Get("Cookie") != "" {
@@ -1335,7 +1380,7 @@ func TestMarketProxyStripsSpoofedIdentityAndInjectsShortJWT(t *testing.T) {
 		}
 	}
 	audiences, _ := claims["aud"].([]any)
-	if len(audiences) != 1 || audiences[0] != "market" || claims["scope"] != "market" {
+	if len(audiences) != 1 || audiences[0] != "market" || claims["scope"] != "catalog:read" {
 		t.Fatalf("unexpected gateway claims: %#v", claims)
 	}
 	if int64(claims["exp"].(float64)-claims["iat"].(float64)) != 90 {
@@ -1367,15 +1412,18 @@ func testHandlerWithDesktopJWT(t *testing.T, includeDesktopJWT bool) (http.Handl
 		t.Fatalf("init admin: %v", err)
 	}
 	options := ServerOptions{
-		CookieName:        "test_session",
-		SessionTTL:        time.Hour,
-		TrustedProxyCIDRs: []string{"192.0.2.0/24"},
-		Google:            fakeGoogleProvider{},
-		AuthLoginURL:      "/login",
-		AuthSuccessURL:    "http://localhost:5173/login",
-		AuthFailureURL:    "http://localhost:5173/login",
-		SSOHeaderPrefix:   "X-ZenMind",
-		SSOBridgeToken:    "test-sso-bridge-token",
+		Login:              testLogin,
+		CookieName:         "test_session",
+		SessionTTL:         time.Hour,
+		TrustedProxyCIDRs:  []string{"192.0.2.0/24"},
+		Google:             fakeGoogleProvider{},
+		AuthLoginURL:       "/login",
+		AuthSuccessURL:     "http://localhost:5173/login",
+		AuthFailureURL:     "http://localhost:5173/login",
+		SSOHeaderPrefix:    "X-ZenMind",
+		SSOBridgeToken:     "test-sso-bridge-token",
+		NativeCallbackPath: testAccess.NativeCallbackPath,
+		Release:            testRelease,
 	}
 	if includeDesktopJWT {
 		options.DesktopJWT = testDesktopJWTConfig(t)
@@ -1393,17 +1441,20 @@ func testHandlerWithMailer(t *testing.T) (http.Handler, *memoryStore, *fakeMaile
 	}
 	mailer := &fakeMailer{}
 	server := NewServer(store, ServerOptions{
-		CookieName:        "test_session",
-		SessionTTL:        time.Hour,
-		TrustedProxyCIDRs: []string{"192.0.2.0/24"},
-		Google:            fakeGoogleProvider{},
-		AuthLoginURL:      "/login",
-		AuthSuccessURL:    "http://localhost:5173/login",
-		AuthFailureURL:    "http://localhost:5173/login",
-		SSOHeaderPrefix:   "X-ZenMind",
-		SSOBridgeToken:    "test-sso-bridge-token",
-		DesktopJWT:        testDesktopJWTConfig(t),
-		Mailer:            mailer,
+		Login:              testLogin,
+		CookieName:         "test_session",
+		SessionTTL:         time.Hour,
+		TrustedProxyCIDRs:  []string{"192.0.2.0/24"},
+		Google:             fakeGoogleProvider{},
+		AuthLoginURL:       "/login",
+		AuthSuccessURL:     "http://localhost:5173/login",
+		AuthFailureURL:     "http://localhost:5173/login",
+		SSOHeaderPrefix:    "X-ZenMind",
+		SSOBridgeToken:     "test-sso-bridge-token",
+		NativeCallbackPath: testAccess.NativeCallbackPath,
+		Release:            testRelease,
+		DesktopJWT:         testDesktopJWTConfig(t),
+		Mailer:             mailer,
 	})
 	return server.Routes(), store, mailer
 }
@@ -1415,6 +1466,7 @@ func testDesktopJWTConfig(t *testing.T) DesktopJWTConfig {
 		t.Fatalf("generate test RSA key: %v", err)
 	}
 	return DesktopJWTConfig{
+		SessionServiceScopes: []string{"market", "tunnel", "kanban", "im"},
 		PrivateKeyPEM: string(pem.EncodeToMemory(&pem.Block{
 			Type:  "RSA PRIVATE KEY",
 			Bytes: x509.MarshalPKCS1PrivateKey(privateKey),
@@ -1587,6 +1639,7 @@ func (fakeGoogleProvider) VerifyIDToken(_ context.Context, rawToken string) (Goo
 }
 
 type fakeMailer struct {
+	ttl  time.Duration
 	to   string
 	code string
 }
@@ -1605,7 +1658,8 @@ func (failingInstallerCatalog) ListInstallers(context.Context) ([]release.Instal
 	return nil, context.DeadlineExceeded
 }
 
-func (m *fakeMailer) SendEmailCode(_ context.Context, to, code, purpose string) error {
+func (m *fakeMailer) SendEmailCode(_ context.Context, to, code, purpose string, ttl time.Duration) error {
+	m.ttl = ttl
 	m.to = to
 	m.code = code
 	return nil
