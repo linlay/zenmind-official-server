@@ -1,3 +1,5 @@
+enabled: true
+client_type: native
 client_id: zenmind-desktop
 allowed_scopes: [openid, profile, email]
 service_scopes: [market, tunnel, kanban, im]

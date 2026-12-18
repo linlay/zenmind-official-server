@@ -7,7 +7,7 @@ services:
     restart: unless-stopped
     user: "${SERVER_USER:-1000:1000}"
     environment:
-      DESKTOP_OIDC_CLIENT_ID: "${DESKTOP_OIDC_CLIENT_ID:-zenmind-desktop}"
+      OIDC_CLIENT_CONFIG_DIR: "${OIDC_CLIENT_CONFIG_DIR:-/configs/oidc/clients}"
     env_file:
       - .env
     ports:

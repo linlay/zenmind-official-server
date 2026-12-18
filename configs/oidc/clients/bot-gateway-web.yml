@@ -1,4 +1,6 @@
 enabled: false
+client_type: web
+require_login_credential: false
 client_id: zenmind-gateway
 redirect_uri: https://bot.zeroer.net/auth/oidc/callback
 session_status_token_file: ../../secrets/gateway-session-status.key

@@ -1,10 +1,23 @@
 enabled: false
+client_type: web
+optional: true
+loopback_only: true
+require_login_credential: true
 client_id: gateway-local
 redirect_uri: http://127.0.0.1:18089/auth/oidc/callback
 session_status_token_file: ../../secrets/gateway-local-session-status.key
 allowed_scopes: [openid, email]
-grant_types: [authorization_code, refresh_token]
+grant_types:
+  - authorization_code
+  - refresh_token
+  # - urn:ietf:params:oauth:grant-type:token-exchange
 authorization_code_ttl: 2m
 id_token_ttl: 36h
 access_token_ttl: 5m
 # refresh_token_ttl: 24h
+# To enable local model access, uncomment the exchange grant above and these settings.
+# offline_grant_token_file: ../../secrets/gateway-local-offline-grant.key
+# token_exchange:
+#   scope: models:invoke
+#   audience: zenmind-services
+#   access_token_ttl: 30m
