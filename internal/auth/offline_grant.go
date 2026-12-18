@@ -16,48 +16,38 @@ import (
 	"github.com/linlay/zenmind-official-server/internal/config"
 )
 
-// Only the registered primary client may request offline access. The service
-// audience and allowed scope are issuer policy, never taken from a refresh.
+// The registered client determines the audience and scope, including on refresh.
 const (
-	legacyExchangeScope = "models:invoke"
-	idTokenType         = "urn:ietf:params:oauth:token-type:id_token"
-	accessTokenType     = "urn:ietf:params:oauth:token-type:access_token"
+	idTokenType     = "urn:ietf:params:oauth:token-type:id_token"
+	accessTokenType = "urn:ietf:params:oauth:token-type:access_token"
 )
 
-func (s *Server) exchangePolicy() (scope, audience string, ttl time.Duration) {
-	scope, audience, ttl = legacyExchangeScope, s.identitySigner.serviceAudience, s.offlineAccessTTL
-	if c := s.webOIDCClient; c != nil {
-		if p := s.tokenPolicies[c.ClientID].Exchange; p != nil {
-			scope = p.Scope
-			if p.Audience != "" {
-				audience = p.Audience
-			}
-			ttl = policyDuration(p.AccessTTL, ttl)
-		}
+func (s *Server) exchangePolicy(clientID string) (scope, audience string, ttl time.Duration) {
+	p := s.tokenPolicy(clientID).Exchange
+	if p == nil {
+		return "", "", 0
 	}
-	return
+	return p.Scope, p.Audience, policyDuration(p.AccessTTL, s.offlineAccessTTL)
 }
 
 type offlineGrantKey struct {
 	GrantID       string
 	Subject       string
-	legacyBinding string
+	clientID      string
 	policyBinding string
-	allowLegacy   bool
 	maxAge        time.Duration
 }
 
 // Bind the saved permission to the registered client and target. Changing
 // privileges requires a new authorization. Changing lifetime alone does not.
-func (s *Server) grantKey(id, subject string) offlineGrantKey {
-	scope, audience, _ := s.exchangePolicy()
-	digest := sha256.Sum256([]byte(s.webOIDCClient.ClientID + "\x00" + scope + "\x00" + audience))
+func (s *Server) grantKey(clientID, id, subject string) offlineGrantKey {
+	scope, audience, _ := s.exchangePolicy(clientID)
+	digest := sha256.Sum256([]byte(clientID + "\x00" + scope + "\x00" + audience))
 	var maxAge time.Duration
-	if p := s.tokenPolicies[s.webOIDCClient.ClientID].Exchange; p != nil {
+	if p := s.tokenPolicy(clientID).Exchange; p != nil {
 		maxAge = policyDuration(p.RefreshTTL, 0)
 	}
-	return offlineGrantKey{GrantID: id, Subject: subject, maxAge: maxAge, policyBinding: "p:" + hex.EncodeToString(digest[:16]),
-		allowLegacy: scope == legacyExchangeScope && audience == s.identitySigner.serviceAudience}
+	return offlineGrantKey{clientID: clientID, GrantID: id, Subject: subject, maxAge: maxAge, policyBinding: "p:" + hex.EncodeToString(digest[:16])}
 }
 
 func canonicalGrantID(raw string) bool {
@@ -65,18 +55,25 @@ func canonicalGrantID(raw string) bool {
 	return err == nil && id != uuid.Nil && id.String() == raw
 }
 
-func (s *Server) authenticateOfflineClient(w http.ResponseWriter, r *http.Request) bool {
+func (s *Server) authenticateOfflineClient(w http.ResponseWriter, r *http.Request) *OIDCClient {
 	w.Header().Set("Cache-Control", "no-store")
-	c := s.webOIDCClient
-	if c == nil || c.OfflineGrantToken == "" {
+	token := []byte(bearerTokenFromRequest(r))
+	enabled := false
+	for _, c := range s.oidcClients {
+		if c.OfflineGrantToken == "" || c.Policy.Exchange == nil || !c.Policy.Allows(config.TokenExchangeGrant) {
+			continue
+		}
+		enabled = true
+		if subtle.ConstantTimeCompare(token, []byte(c.OfflineGrantToken)) == 1 {
+			return c
+		}
+	}
+	if !enabled {
 		http.NotFound(w, r)
-		return false
+		return nil
 	}
-	if subtle.ConstantTimeCompare([]byte(bearerTokenFromRequest(r)), []byte(c.OfflineGrantToken)) != 1 {
-		oauthError(w, 401, "invalid_client")
-		return false
-	}
-	return true
+	oauthError(w, 401, "invalid_client")
+	return nil
 }
 
 func decodeGrantRequest(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -102,7 +99,8 @@ func offlineGrantError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (s *Server) offlineGrant(w http.ResponseWriter, r *http.Request) {
-	if !s.authenticateOfflineClient(w, r) {
+	c := s.authenticateOfflineClient(w, r)
+	if c == nil {
 		return
 	}
 	var in struct {
@@ -114,13 +112,13 @@ func (s *Server) offlineGrant(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_request")
 		return
 	}
-	if in.ClientID != s.webOIDCClient.ClientID {
+	if in.ClientID != c.ClientID {
 		oauthError(w, 401, "invalid_client")
 		return
 	}
 	switch r.PathValue("action") {
 	case "status", "revoke":
-		s.manageOfflineGrant(w, r, s.grantKey(in.GrantID, in.Subject))
+		s.manageOfflineGrant(w, r, s.grantKey(c.ClientID, in.GrantID, in.Subject))
 	default:
 		http.NotFound(w, r)
 	}
@@ -129,11 +127,12 @@ func (s *Server) offlineGrant(w http.ResponseWriter, r *http.Request) {
 // Exchange a signed ID token for an access token. The two private fields
 // reserve the client's offline grant and make enrollment safe to retry.
 func (s *Server) exchangeOfflineGrant(w http.ResponseWriter, r *http.Request, f url.Values) {
-	if !s.authenticateOfflineClient(w, r) {
+	c := s.authenticateOfflineClient(w, r)
+	if c == nil {
 		return
 	}
-	client := s.webOIDCClient.ClientID
-	if f.Get("client_id") != client {
+	clientID := c.ClientID
+	if f.Get("client_id") != clientID {
 		oauthError(w, 401, "invalid_client")
 		return
 	}
@@ -145,7 +144,7 @@ func (s *Server) exchangeOfflineGrant(w http.ResponseWriter, r *http.Request, f 
 			return
 		}
 	}
-	scope, audience, _ := s.exchangePolicy()
+	scope, audience, _ := s.exchangePolicy(clientID)
 	if f.Get("scope") != scope {
 		oauthError(w, 400, "invalid_scope")
 		return
@@ -168,12 +167,12 @@ func (s *Server) exchangeOfflineGrant(w http.ResponseWriter, r *http.Request, f 
 			return nil, ErrNotFound
 		}
 		return &signer.privateKey.PublicKey, nil
-	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithExpirationRequired(), jwt.WithIssuer(signer.issuer), jwt.WithAudience(client), jwt.WithTimeFunc(s.now))
+	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithExpirationRequired(), jwt.WithIssuer(signer.issuer), jwt.WithAudience(clientID), jwt.WithTimeFunc(s.now))
 	if err != nil || len(claims.Audience) != 1 || !oidcSessionHash.MatchString(claims.SID) || claims.Subject == "" {
 		oauthError(w, 400, "invalid_grant")
 		return
 	}
-	s.enrollOfflineGrant(w, r, s.grantKey(f.Get("grant_id"), claims.Subject), claims.SID, f.Get("refresh_hash"))
+	s.enrollOfflineGrant(w, r, s.grantKey(clientID, f.Get("grant_id"), claims.Subject), claims.SID, f.Get("refresh_hash"))
 }
 
 func (s *Server) enrollOfflineGrant(w http.ResponseWriter, r *http.Request, k offlineGrantKey, sid, hash string) {
@@ -181,13 +180,11 @@ func (s *Server) enrollOfflineGrant(w http.ResponseWriter, r *http.Request, k of
 		oauthError(w, 400, "unauthorized_client")
 		return
 	}
-	// Older callers can request just one access token with a live session.
-	oneShot := k.legacyBinding != "" && k.GrantID == "" && hash == ""
-	if !oidcSessionHash.MatchString(sid) || k.Subject == "" || (!oneShot && (!canonicalGrantID(k.GrantID) || !oidcSessionHash.MatchString(hash))) {
+	if !oidcSessionHash.MatchString(sid) || k.Subject == "" || !canonicalGrantID(k.GrantID) || !oidcSessionHash.MatchString(hash) {
 		oauthError(w, 400, "invalid_request")
 		return
 	}
-	if !s.offlineSignerReady(w) {
+	if !s.offlineSignerReady(w, k.clientID) {
 		return
 	}
 	user, err := s.store.FindUserBySession(r.Context(), sid, s.now().UTC())
@@ -204,16 +201,14 @@ func (s *Server) enrollOfflineGrant(w http.ResponseWriter, r *http.Request, k of
 		offlineGrantError(w, r, ErrNotFound)
 		return
 	}
-	if !oneShot {
-		st, ok := s.store.(offlineGrantStore)
-		if !ok {
-			oauthError(w, 503, "temporarily_unavailable")
-			return
-		}
-		if err := st.enrollOfflineGrant(r.Context(), k, user.ID, hash); err != nil {
-			offlineGrantError(w, r, err)
-			return
-		}
+	st, ok := s.store.(offlineGrantStore)
+	if !ok {
+		oauthError(w, 503, "temporarily_unavailable")
+		return
+	}
+	if err := st.enrollOfflineGrant(r.Context(), k, user.ID, hash); err != nil {
+		offlineGrantError(w, r, err)
+		return
 	}
 	s.issueOfflineAccess(w, k)
 }
@@ -246,10 +241,11 @@ func (s *Server) manageOfflineGrant(w http.ResponseWriter, r *http.Request, k of
 }
 
 func (s *Server) refreshOfflineGrant(w http.ResponseWriter, r *http.Request, form url.Values) {
-	if !s.authenticateOfflineClient(w, r) {
+	c := s.authenticateOfflineClient(w, r)
+	if c == nil {
 		return
 	}
-	if form.Get("client_id") != s.webOIDCClient.ClientID {
+	if form.Get("client_id") != c.ClientID {
 		oauthError(w, 401, "invalid_client")
 		return
 	}
@@ -265,7 +261,7 @@ func (s *Server) refreshOfflineGrant(w http.ResponseWriter, r *http.Request, for
 			return
 		}
 	}
-	k := s.grantKey(form.Get("grant_id"), form.Get("sub"))
+	k := s.grantKey(c.ClientID, form.Get("grant_id"), form.Get("sub"))
 	s.rotateOfflineGrant(w, r, k, form.Get("refresh_token"), form.Get("next_refresh_token"))
 }
 
@@ -278,7 +274,7 @@ func (s *Server) rotateOfflineGrant(w http.ResponseWriter, r *http.Request, k of
 		oauthError(w, 400, "invalid_request")
 		return
 	}
-	if !s.offlineSignerReady(w) {
+	if !s.offlineSignerReady(w, k.clientID) {
 		return
 	}
 	st, ok := s.store.(offlineGrantStore)
@@ -293,11 +289,11 @@ func (s *Server) rotateOfflineGrant(w http.ResponseWriter, r *http.Request, k of
 	s.issueOfflineAccess(w, k)
 }
 
-func (s *Server) offlineSignerReady(w http.ResponseWriter) bool {
+func (s *Server) offlineSignerReady(w http.ResponseWriter, clientID string) bool {
 	if !s.oidcProviderReady(w) {
 		return false
 	}
-	if _, audience, _ := s.exchangePolicy(); audience == "" {
+	if _, audience, _ := s.exchangePolicy(clientID); audience == "" {
 		oauthError(w, 503, "temporarily_unavailable")
 		return false
 	}
@@ -305,30 +301,18 @@ func (s *Server) offlineSignerReady(w http.ResponseWriter) bool {
 }
 
 func (s *Server) issueOfflineAccess(w http.ResponseWriter, k offlineGrantKey) {
-	claims := identityClaims{}
-	if k.legacyBinding != "" {
-		claims.legacyAccessClaims = &legacyAccessClaims{Binding: k.legacyBinding}
-	} else {
-		claims.GrantID = k.GrantID
-		claims.ClientID = s.webOIDCClient.ClientID
-	}
-	scope, audience, ttl := s.exchangePolicy()
-	if k.legacyBinding != "" {
-		scope, audience = legacyExchangeScope, s.identitySigner.serviceAudience
-	}
+	claims := identityClaims{GrantID: k.GrantID, ClientID: k.clientID}
+	scope, audience, ttl := s.exchangePolicy(k.clientID)
 	access, err := s.identitySigner.issueWithPolicy(claims, k.Subject, s.now().UTC(), []string{audience}, scope, ttl)
 	if err != nil {
 		oauthError(w, 503, "temporarily_unavailable")
 		return
 	}
-	out := map[string]any{"access_token": access.Token, "token_type": "Bearer", "scope": access.Scope, "expires_in": int64(ttl / time.Second)}
-	if k.legacyBinding == "" {
-		out["issued_token_type"] = accessTokenType
-	}
+	out := map[string]any{"access_token": access.Token, "token_type": "Bearer", "scope": access.Scope, "expires_in": int64(ttl / time.Second), "issued_token_type": accessTokenType}
 	writeJSON(w, 200, out)
 }
 
 func (s *Server) offlineAllowed(k offlineGrantKey) bool {
-	p := s.tokenPolicies[s.webOIDCClient.ClientID]
-	return p.Allows(config.TokenExchangeGrant) && p.Allows("refresh_token") && (k.legacyBinding == "" || s.grantKey("", "").allowLegacy)
+	p := s.tokenPolicy(k.clientID)
+	return p.Exchange != nil && p.Allows(config.TokenExchangeGrant) && p.Allows("refresh_token")
 }

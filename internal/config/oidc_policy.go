@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const TokenExchangeGrant = "urn:ietf:params:oauth:grant-type:token-exchange"
@@ -31,7 +32,7 @@ type ExchangePolicy struct {
 
 func (p TokenPolicy) Allows(grant string) bool {
 	if p.GrantTypes == nil {
-		return grant == "authorization_code" || grant == "refresh_token" || grant == TokenExchangeGrant
+		return grant == "authorization_code" || grant == "refresh_token"
 	}
 	return slices.Contains(p.GrantTypes, grant)
 }
@@ -62,21 +63,17 @@ func (p TokenPolicy) validate(native, offline bool) error {
 			return fmt.Errorf("invalid or duplicate grant type %q", g)
 		}
 	}
-	if (p.Exchange != nil || slices.Contains(p.GrantTypes, TokenExchangeGrant)) && !offline {
-		return errors.New("token exchange requires an offline grant credential")
-	}
-	if p.Exchange != nil && !p.Allows(TokenExchangeGrant) {
-		return errors.New("token_exchange is disabled by grant_types")
-	}
-	if p.Exchange != nil || slices.Contains(p.GrantTypes, TokenExchangeGrant) {
-		if !p.Allows("refresh_token") {
-			return errors.New("offline exchange requires refresh_token")
-		}
+	exchange := p.Allows(TokenExchangeGrant)
+	if offline != exchange || (p.Exchange != nil) != exchange || exchange && !p.Allows("refresh_token") {
+		return errors.New("offline access requires an independent credential, token_exchange, and both token exchange and refresh grant types")
 	}
 	ttls := map[string]*time.Duration{"authorization_code_ttl": p.CodeTTL, "access_token_ttl": p.AccessTTL, "refresh_token_ttl": p.RefreshTTL}
 	if e := p.Exchange; e != nil {
-		if e.Scope == "" || strings.ContainsAny(e.Scope, " \t\r\n") || strings.ContainsAny(e.Audience, " ,\t\r\n") {
-			return errors.New("token_exchange requires one scope and at most one audience")
+		invalid := func(r rune) bool {
+			return r == ',' || unicode.IsSpace(r) || unicode.IsControl(r)
+		}
+		if e.Scope == "" || e.Audience == "" || strings.IndexFunc(e.Scope, invalid) >= 0 || strings.IndexFunc(e.Audience, invalid) >= 0 {
+			return errors.New("token_exchange requires one scope and one audience")
 		}
 		ttls["token_exchange.access_token_ttl"] = e.AccessTTL
 		ttls["token_exchange.refresh_token_ttl"] = e.RefreshTTL

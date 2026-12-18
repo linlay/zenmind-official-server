@@ -3,10 +3,12 @@ package auth
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,14 +20,15 @@ import (
 
 func TestTokenPolicyByClient(t *testing.T) {
 	short, long := 3*time.Minute, 51*time.Minute
-	web := &WebOIDCClient{ClientID: "web"}
-	local := &WebOIDCClient{ClientID: "local", StatusToken: "private"}
-	s := NewServer(newMemoryStore(), ServerOptions{DesktopClientID: "native", WebOIDCClient: web, LocalGateway: local, DesktopJWT: testDesktopJWTConfig(t),
-		LocalIDTokenTTL: 15 * time.Minute, TokenPolicies: map[string]config.TokenPolicy{
-			"native": {AccessTTL: &long},
-			"web":    {GrantTypes: []string{"authorization_code"}, AccessTTL: &short, CodeTTL: &short},
-			"local":  {AccessTTL: &short},
-		}})
+	web, local, native := fixtureClient("web", "web"), fixtureClient("local", "web"), fixtureClient("native", "native")
+	web.Policy = config.TokenPolicy{GrantTypes: []string{"authorization_code"}, AccessTTL: &short, CodeTTL: &short}
+	localTTL := 15 * time.Minute
+	local.IDTokenTTL = &localTTL
+	local.Policy.AccessTTL = &short
+	native.Policy.AccessTTL = &long
+	s := NewServer(newMemoryStore(), ServerOptions{
+		OIDCClients: map[string]*OIDCClient{"web": web, "local": local, "native": native}, DesktopJWT: testDesktopJWTConfig(t),
+	})
 	for _, tc := range []struct {
 		client     string
 		access, id time.Duration
@@ -43,7 +46,7 @@ func TestTokenPolicyByClient(t *testing.T) {
 			t.Errorf("wrong issuance policy for %s", tc.client)
 		}
 	}
-	s.tokenPolicies["native"] = config.TokenPolicy{AllowedScopes: []string{"openid"}, ServiceScopes: []string{"market"}}
+	native.Policy = config.TokenPolicy{AllowedScopes: []string{"openid"}, ServiceScopes: []string{"market"}}
 	if _, err := s.oidcTokenResponse("native", oidcGrant{Subject: "user:1", Scope: "openid email"}, "user", "secret", true, time.Now()); err != ErrNotFound {
 		t.Fatal("refresh retained a disallowed scope")
 	}
@@ -66,6 +69,11 @@ func TestTokenPolicyByClient(t *testing.T) {
 }
 
 func TestOfflineExchangeMySQL(t *testing.T) {
+	t.Run("public login", func(t *testing.T) { testOfflineExchange(t, false) })
+	t.Run("authenticated login", func(t *testing.T) { testOfflineExchange(t, true) })
+}
+
+func testOfflineExchange(t *testing.T, local bool) {
 	dsn := os.Getenv("TEST_DESKTOP_OIDC_MYSQL_DSN")
 	if dsn == "" {
 		t.Skip("requires disposable MySQL")
@@ -86,10 +94,49 @@ func TestOfflineExchangeMySQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	web := &WebOIDCClient{ClientID: "client-a", OfflineGrantToken: uuid.NewString(), StatusToken: uuid.NewString()}
+	dir := t.TempDir()
+	t.Setenv("OIDC_CLIENT_CONFIG_DIR", dir)
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("workstation.yml", "enabled: true\nclient_type: native\nclient_id: native\n")
+	write("portal.key", uuid.NewString())
+	write("portal.yml", "enabled: true\nclient_type: web\nclient_id: portal\nredirect_uri: https://portal.example.test/cb\nsession_status_token_file: portal.key\n")
+	const registration = `enabled: true
+client_type: web
+client_id: %[1]s
+redirect_uri: %[2]s
+require_login_credential: %[3]t
+session_status_token_file: %[1]s.key
+offline_grant_token_file: %[1]s-offline.key
+grant_types: [authorization_code, refresh_token, urn:ietf:params:oauth:grant-type:token-exchange]
+token_exchange: {scope: "%[4]s", audience: "%[5]s", access_token_ttl: 17m}
+`
+	callback, scope, audience := "https://tasks.example.test/cb", "tasks:execute", "service-a"
+	if local {
+		callback, scope, audience = "http://127.0.0.1:35397/auth/cb", "models:invoke", "zenmind-services"
+	}
+	for _, id := range []string{"client-a", "client-b"} {
+		write(id+".key", uuid.NewString())
+		write(id+"-offline.key", uuid.NewString())
+	}
+	write("extra.yaml", fmt.Sprintf(registration, "client-a", callback, local, scope, audience))
+	write("another.yml", fmt.Sprintf(registration, "client-b", "https://other.example.test/cb", true, scope, audience))
+	registrations, err := config.LoadOIDCRegistrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients, err := LoadOIDCClients(registrations)
+	if err != nil || len(clients) != 4 {
+		t.Fatal("expected three web clients plus native", err)
+	}
+	web, other := clients["client-a"], clients["client-b"]
+	exchange := web.Policy.Exchange
 	ttl := 17 * time.Minute
-	exchange := &config.ExchangePolicy{Audience: "service-a", Scope: "tasks:execute", AccessTTL: &ttl}
-	s := NewServer(db, ServerOptions{WebOIDCClient: web, DesktopClientID: "native", DesktopJWT: testDesktopJWTConfig(t), TokenPolicies: map[string]config.TokenPolicy{web.ClientID: {GrantTypes: []string{"authorization_code", "refresh_token", config.TokenExchangeGrant}, Exchange: exchange}}})
+	s := NewServer(db, ServerOptions{OIDCClients: clients, DesktopJWT: testDesktopJWTConfig(t)})
 	handler := s.Routes()
 	session, _, _, err := s.createSession(httptest.NewRequest("GET", "/", nil), user.ID)
 	if err != nil {
@@ -141,6 +188,13 @@ func TestOfflineExchangeMySQL(t *testing.T) {
 		}
 	}
 	send(form, web.StatusToken, 401)
+	send(form, other.OfflineGrantToken, 401)
+	form.Set("subject_token", idToken(other.ClientID))
+	send(form, web.OfflineGrantToken, 400)
+	form.Set("subject_token", idToken(web.ClientID))
+	if local {
+		send(url.Values{"grant_type": {"authorization_code"}, "client_id": {web.ClientID}}, web.OfflineGrantToken, 401)
+	}
 	for field, bad := range map[string]string{"subject_token": idToken("native"), "scope": "admin", "audience": "other", "sub": "user:42", "bot_id": uuid.NewString(), "expires_in": "99999"} {
 		old := form.Get(field)
 		form.Set(field, bad)
@@ -158,35 +212,50 @@ func TestOfflineExchangeMySQL(t *testing.T) {
 	}
 	send(form, web.OfflineGrantToken, 400)
 	refresh := url.Values{"client_id": {web.ClientID}, "grant_type": {"refresh_token"}, "grant_id": {grant}, "sub": {sub}, "refresh_token": {current}, "next_refresh_token": {next}}
+	refresh.Set("client_id", other.ClientID)
+	send(refresh, other.OfflineGrantToken, 400)
+	refresh.Set("client_id", web.ClientID)
+	originalScope := exchange.Scope
 	exchange.Scope = "admin"
 	send(refresh, web.OfflineGrantToken, 400)
-	exchange.Scope = "tasks:execute"
+	exchange.Scope = originalScope
 	refresh.Set("grant_id", uuid.NewString())
 	send(refresh, web.OfflineGrantToken, 400)
 	refresh.Set("grant_id", grant)
 	send(refresh, web.OfflineGrantToken, 200)
 	send(refresh, web.OfflineGrantToken, 200)
-	manage := func(action string, want int) {
+	manage := func(client *OIDCClient, action string, want int) {
 		t.Helper()
-		data, _ := json.Marshal(map[string]string{"client_id": web.ClientID, "grant_id": grant, "sub": sub})
+		data, _ := json.Marshal(map[string]string{"client_id": client.ClientID, "grant_id": grant, "sub": sub})
 		req := httptest.NewRequest("POST", "/api/auth/grants/"+action, bytes.NewReader(data))
-		req.Header.Set("Authorization", "Bearer "+web.OfflineGrantToken)
+		req.Header.Set("Authorization", "Bearer "+client.OfflineGrantToken)
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		if w.Code != want {
 			t.Fatal(action, w.Code)
 		}
 	}
-	manage("status", 204)
+	manage(other, "status", 403)
+	manage(other, "revoke", 204)
+	manage(web, "status", 204)
+	if _, err := db.db.ExecContext(ctx, "UPDATE auth_user SET ENABLED_=0 WHERE ID_=?", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	manage(web, "status", 403)
+	send(refresh, web.OfflineGrantToken, 400)
+	if _, err := db.db.ExecContext(ctx, "UPDATE auth_user SET ENABLED_=1 WHERE ID_=?", user.ID); err != nil {
+		t.Fatal(err)
+	}
+	manage(web, "status", 204)
 	age := time.Hour
 	exchange.RefreshTTL = &age
 	if _, err := db.db.ExecContext(ctx, "UPDATE auth_bot_model_grant SET CREATED_AT_=CURRENT_TIMESTAMP(3) - INTERVAL 2 HOUR WHERE GRANT_ID_=?", grant); err != nil {
 		t.Fatal(err)
 	}
-	manage("status", 403)
+	manage(web, "status", 403)
 	send(refresh, web.OfflineGrantToken, 400)
 	exchange.RefreshTTL = nil
-	manage("revoke", 204)
-	manage("status", 403)
+	manage(web, "revoke", 204)
+	manage(web, "status", 403)
 	send(refresh, web.OfflineGrantToken, 400)
 }

@@ -56,7 +56,6 @@ type marketJWTProfile struct {
 
 type identityClaims struct {
 	*marketJWTProfile
-	*legacyAccessClaims
 	GrantID  string  `json:"grant_id,omitempty"`
 	ClientID string  `json:"client_id,omitempty"`
 	Role     *string `json:"role,omitempty"`

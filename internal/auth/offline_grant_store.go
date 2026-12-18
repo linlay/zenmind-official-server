@@ -7,7 +7,6 @@ import (
 	"errors"
 )
 
-// Compatibility mode uses existing grants, including revocation tombstones.
 // Never create an empty authorization table when the configured database is wrong.
 func (s *MySQLStore) CheckOfflineGrantSchema(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, "SELECT GRANT_ID_, BOT_ID_, USER_ID_, SUBJECT_, REFRESH_HASH_, CREATED_AT_ FROM auth_bot_model_grant LIMIT 0")
@@ -25,20 +24,13 @@ type offlineGrantStore interface {
 	revokeOfflineGrant(context.Context, offlineGrantKey) error
 }
 
-// Older rows contain a client-side resource UUID in a non-null column.
-// New rows use a policy fingerprint in that column. Legacy callers still match their binding.
-func (k offlineGrantKey) storageBinding() string {
-	if k.legacyBinding != "" {
-		return k.legacyBinding
-	}
-	return k.policyBinding
-}
-
+// BOT_ID_ holds the fingerprint of client ID, scope and audience. Older UUID
+// bindings cannot establish client ownership and must not match this policy.
 func (s *MySQLStore) enrollOfflineGrant(ctx context.Context, k offlineGrantKey, userID int64, hash string) error {
 	// An idempotent retry may only reuse the very same subject and initial secret.
 	_, err := s.db.ExecContext(ctx, `INSERT INTO auth_bot_model_grant
 		(GRANT_ID_, BOT_ID_, USER_ID_, SUBJECT_, REFRESH_HASH_) VALUES (?, ?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE GRANT_ID_ = GRANT_ID_`, k.GrantID, k.storageBinding(), userID, k.Subject, hash)
+		ON DUPLICATE KEY UPDATE GRANT_ID_ = GRANT_ID_`, k.GrantID, k.policyBinding, userID, k.Subject, hash)
 	if err != nil {
 		return err
 	}
@@ -47,9 +39,9 @@ func (s *MySQLStore) enrollOfflineGrant(ctx context.Context, k offlineGrantKey, 
 
 func (s *MySQLStore) checkOfflineGrant(ctx context.Context, k offlineGrantKey, current, next string) error {
 	const lookup = `SELECT g.REFRESH_HASH_, TIMESTAMPDIFF(MICROSECOND,g.CREATED_AT_,CURRENT_TIMESTAMP(3)) FROM auth_bot_model_grant g JOIN auth_user u ON g.USER_ID_ = u.ID_
-		WHERE g.GRANT_ID_ = ? AND (g.BOT_ID_ = ? OR (? AND LEFT(g.BOT_ID_,2) <> 'p:')) AND g.SUBJECT_ = ? AND g.REFRESH_HASH_ IS NOT NULL AND u.ENABLED_ = 1`
+		WHERE g.GRANT_ID_ = ? AND g.BOT_ID_ = ? AND g.SUBJECT_ = ? AND g.REFRESH_HASH_ IS NOT NULL AND u.ENABLED_ = 1`
 	var elapsed int64
-	args := []any{k.GrantID, k.storageBinding(), k.allowLegacy, k.Subject}
+	args := []any{k.GrantID, k.policyBinding, k.Subject}
 	var stored string
 	if current == "" {
 		err := s.db.QueryRowContext(ctx, lookup, args...).Scan(&stored, &elapsed)
@@ -90,6 +82,6 @@ func (s *MySQLStore) checkOfflineGrant(ctx context.Context, k offlineGrantKey, c
 
 func (s *MySQLStore) revokeOfflineGrant(ctx context.Context, k offlineGrantKey) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO auth_bot_model_grant (GRANT_ID_, BOT_ID_) VALUES (?, ?)
-		ON DUPLICATE KEY UPDATE REFRESH_HASH_ = IF(? = '' OR BOT_ID_ = ?, NULL, REFRESH_HASH_)`, k.GrantID, k.storageBinding(), k.legacyBinding, k.legacyBinding)
+		ON DUPLICATE KEY UPDATE REFRESH_HASH_ = IF(BOT_ID_ = ?, NULL, REFRESH_HASH_)`, k.GrantID, k.policyBinding, k.policyBinding)
 	return err
 }

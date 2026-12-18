@@ -2,17 +2,12 @@ package auth
 
 import (
 	"context"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
-	"strings"
 	"time"
 )
 
@@ -28,78 +23,6 @@ const webOIDCCodeSchema = `CREATE TABLE IF NOT EXISTS auth_oidc_web_code (
 	EXPIRES_AT_ DATETIME(3) NOT NULL,
 	INDEX IDX_OIDC_WEB_CODE_EXPIRY (EXPIRES_AT_)
 ) ENGINE=InnoDB`
-
-type WebOIDCClient struct {
-	ClientID, RedirectURL, StatusToken, OfflineGrantToken string
-}
-
-func LoadWebOIDCClient(clientID, redirectURL, tokenFile, offlineGrantFile, desktopClientID string) (*WebOIDCClient, error) {
-	if clientID == "" && redirectURL == "" && tokenFile == "" && offlineGrantFile == "" {
-		return nil, nil
-	}
-	u, err := url.Parse(redirectURL)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-		(u.Scheme != "https" && (u.Scheme != "http" || !net.ParseIP(u.Hostname()).IsLoopback())) ||
-		u.Path == "" || clientID == desktopClientID || strings.TrimSpace(clientID) != clientID || clientID == "" || len(clientID) > 256 || tokenFile == "" {
-		return nil, errors.New("web OIDC client requires a client ID, exact HTTPS or loopback callback, and a status token file")
-	}
-	status, err := readOIDCServiceToken(tokenFile)
-	if err != nil {
-		return nil, fmt.Errorf("session status credential: %w", err)
-	}
-	client := &WebOIDCClient{ClientID: clientID, RedirectURL: redirectURL, StatusToken: status}
-	if offlineGrantFile != "" {
-		client.OfflineGrantToken, err = readOIDCServiceToken(offlineGrantFile)
-		if err != nil {
-			return nil, fmt.Errorf("offline grant credential: %w", err)
-		}
-		if client.OfflineGrantToken == status {
-			return nil, errors.New("offline grant and session status credentials must be distinct")
-		}
-	}
-	return client, nil
-}
-
-func LoadLocalGateway(id, callback, file, desktopID string, primary *WebOIDCClient, legacyToken string) (*WebOIDCClient, error) {
-	endpoint, err := url.Parse(callback)
-	if err != nil || !net.ParseIP(endpoint.Hostname()).IsLoopback() || endpoint.Port() == "" {
-		return nil, errors.New("local gateway requires a loopback callback with an explicit port")
-	}
-	if primary != nil && (primary.ClientID == id || primary.RedirectURL == callback) {
-		return nil, errors.New("local gateway conflicts with an existing registration")
-	}
-	client, err := LoadWebOIDCClient(id, callback, file, "", desktopID)
-	if err != nil {
-		return nil, err
-	}
-	if client.StatusToken == legacyToken || (primary != nil && (client.StatusToken == primary.StatusToken || client.StatusToken == primary.OfflineGrantToken)) {
-		return nil, errors.New("local gateway requires a distinct credential")
-	}
-	return client, nil
-}
-
-func (client *WebOIDCClient) acceptsCredential(token string) bool {
-	return client != nil && token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(client.StatusToken)) == 1
-}
-
-func readOIDCServiceToken(tokenFile string) (string, error) {
-	raw, err := os.ReadFile(tokenFile)
-	if err != nil {
-		return "", err
-	}
-	for len(raw) > 0 && (raw[len(raw)-1] == '\n' || raw[len(raw)-1] == '\r') {
-		raw = raw[:len(raw)-1]
-	}
-	if len(raw) < 32 || len(raw) > 4096 {
-		return "", errors.New("service credential must contain 32 to 4096 visible ASCII characters")
-	}
-	for _, b := range raw {
-		if b < 33 || b > 126 {
-			return "", errors.New("service credential must contain 32 to 4096 visible ASCII characters")
-		}
-	}
-	return string(raw), nil
-}
 
 type webOIDCGrant struct{ Session, Nonce, Scope string }
 
@@ -141,13 +64,20 @@ func singleParam(values url.Values, key, expected string) bool {
 }
 
 func (s *Server) oidcSessionStatus(w http.ResponseWriter, r *http.Request) {
-	if s.webOIDCClient == nil && s.localGateway == nil {
+	if !s.hasClientType("web") {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	token := bearerTokenFromRequest(r)
-	if !s.webOIDCClient.acceptsCredential(token) && !s.localGateway.acceptsCredential(token) {
+	authenticated := false
+	for _, c := range s.oidcClients {
+		if c.ClientType == "web" && c.acceptsCredential(token) {
+			authenticated = true
+			break
+		}
+	}
+	if !authenticated {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Session status credential required.")
 		return
 	}

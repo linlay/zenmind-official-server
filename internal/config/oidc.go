@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,191 +14,103 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const (
-	defaultDesktopIDTokenTTL = 24 * time.Hour
-	defaultWebIDTokenTTL     = 36 * time.Hour
-)
-
-type OIDCClients struct {
-	DesktopPolicy     TokenPolicy
-	DesktopClientID   string
-	DesktopIDTokenTTL time.Duration
-	Web               WebOIDCRegistration
+// OIDCRegistration describes one client. Neither its ID nor its filename
+// selects a protocol, credential or grant policy.
+type OIDCRegistration struct {
+	ClientType             string         `yaml:"client_type"`
+	ClientID               string         `yaml:"client_id"`
+	Enabled                bool           `yaml:"enabled"`
+	Optional               bool           `yaml:"optional"`
+	Policy                 TokenPolicy    `yaml:",inline"`
+	IDTokenTTL             *time.Duration `yaml:"id_token_ttl"`
+	RedirectURL            string         `yaml:"redirect_uri"`
+	LoopbackOnly           bool           `yaml:"loopback_only"`
+	RequireLoginCredential bool           `yaml:"require_login_credential"`
+	StatusTokenFile        string         `yaml:"session_status_token_file"`
+	OfflineGrantTokenFile  string         `yaml:"offline_grant_token_file"`
 }
 
-type WebOIDCRegistration struct {
-	Policy                TokenPolicy
-	ClientID              string
-	RedirectURL           string
-	StatusTokenFile       string
-	OfflineGrantTokenFile string
-	IDTokenTTL            time.Duration
-}
-
-func LocalGatewayRegistration() (WebOIDCRegistration, error) {
+func LoadOIDCRegistrations() ([]OIDCRegistration, error) {
 	dir := strings.TrimSpace(os.Getenv("OIDC_CLIENT_CONFIG_DIR"))
-	var local WebOIDCRegistration
 	if dir == "" {
-		if os.Getenv("LOCAL_GATEWAY_OIDC_ENABLED") != "true" {
-			return local, nil
+		return nil, errors.New("OIDC_CLIENT_CONFIG_DIR is required; migrate OIDC client registrations to YAML")
+	}
+	return loadOIDCClients(dir)
+}
+
+func loadOIDCClients(dir string) ([]OIDCRegistration, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var required, optional []OIDCRegistration
+	hasNative := false
+	for _, entry := range entries {
+		name := entry.Name()
+		ext := filepath.Ext(name)
+		if strings.HasPrefix(name, ".") || entry.IsDir() || (ext != ".yml" && ext != ".yaml") {
+			continue
 		}
-		local.ClientID = os.Getenv("LOCAL_GATEWAY_CLIENT_ID")
-		local.RedirectURL = os.Getenv("LOCAL_GATEWAY_REDIRECT_URI")
-		local.StatusTokenFile = os.Getenv("LOCAL_GATEWAY_STATUS_TOKEN_FILE")
-		if !filepath.IsAbs(local.StatusTokenFile) {
-			return WebOIDCRegistration{}, errors.New("LOCAL_GATEWAY_STATUS_TOKEN_FILE requires an absolute path")
+		var reg OIDCRegistration
+		path := filepath.Join(dir, name)
+		err := readOIDCClientFile(path, &reg)
+		if err == nil && !reg.Enabled {
+			continue
 		}
-	} else {
-		var file struct {
-			Policy      TokenPolicy    `yaml:",inline"`
-			IDTokenTTL  *time.Duration `yaml:"id_token_ttl"`
-			Enabled     bool           `yaml:"enabled"`
-			ClientID    string         `yaml:"client_id"`
-			RedirectURL string         `yaml:"redirect_uri"`
-			TokenFile   string         `yaml:"session_status_token_file"`
-		}
-		err := readOIDCClientFile(filepath.Join(dir, "bot-gateway-local.yml"), &file)
-		if errors.Is(err, os.ErrNotExist) || (err == nil && !file.Enabled) {
-			return local, nil
+		if err == nil {
+			err = reg.validate()
 		}
 		if err != nil {
-			return local, err
-		}
-		if err := file.Policy.validate(false, false); err != nil {
-			return local, err
-		}
-		if file.IDTokenTTL != nil {
-			if *file.IDTokenTTL < time.Second || *file.IDTokenTTL%time.Second != 0 {
-				return local, errors.New("invalid id_token_ttl")
+			if reg.Optional {
+				log.Printf("optional OIDC registration %q disabled: invalid configuration", name)
+				continue
 			}
-			local.IDTokenTTL = *file.IDTokenTTL
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		local.Policy = file.Policy
-		local.ClientID, local.RedirectURL, local.StatusTokenFile = file.ClientID, file.RedirectURL, file.TokenFile
-		if local.StatusTokenFile != "" && !filepath.IsAbs(local.StatusTokenFile) {
-			local.StatusTokenFile = filepath.Join(dir, local.StatusTokenFile)
+		for _, file := range []*string{&reg.StatusTokenFile, &reg.OfflineGrantTokenFile} {
+			if *file != "" && !filepath.IsAbs(*file) {
+				*file = filepath.Join(dir, *file)
+			}
 		}
-	}
-	if local.ClientID == "" || local.RedirectURL == "" || local.StatusTokenFile == "" {
-		return WebOIDCRegistration{}, errors.New("local gateway requires client_id, redirect_uri and session_status_token_file")
-	}
-	return local, nil
-}
-
-func OIDCClientsFromEnv() (OIDCClients, error) {
-	if dir := strings.TrimSpace(os.Getenv("OIDC_CLIENT_CONFIG_DIR")); dir != "" {
-		return loadOIDCClients(dir)
-	}
-
-	web := WebOIDCRegistration{
-		ClientID:              os.Getenv("WEB_OIDC_CLIENT_ID"),
-		RedirectURL:           os.Getenv("WEB_OIDC_REDIRECT_URI"),
-		StatusTokenFile:       os.Getenv("OIDC_SESSION_STATUS_TOKEN_FILE"),
-		OfflineGrantTokenFile: env("OIDC_OFFLINE_GRANT_TOKEN_FILE", os.Getenv("OIDC_MODEL_GRANT_TOKEN_FILE")),
-		IDTokenTTL:            envDuration("WEB_OIDC_ID_TOKEN_TTL", defaultWebIDTokenTTL),
-	}
-	if web.ClientID == "" && web.RedirectURL == "" && web.StatusTokenFile == "" {
-		// The legacy variables form a complete registration.
-		web.ClientID = os.Getenv("SSO_GATEWAY_CLIENT_ID")
-		web.RedirectURL = os.Getenv("SSO_GATEWAY_REDIRECT_URL")
-		web.StatusTokenFile = os.Getenv("SSO_GATEWAY_STATUS_TOKEN_FILE")
-	}
-
-	return OIDCClients{
-		DesktopClientID:   strings.TrimSpace(os.Getenv("DESKTOP_OIDC_CLIENT_ID")),
-		DesktopIDTokenTTL: envDuration("DESKTOP_OIDC_ID_TOKEN_TTL", defaultDesktopIDTokenTTL),
-		Web:               web,
-	}, nil
-}
-
-type oidcClientFile struct {
-	Policy     TokenPolicy   `yaml:",inline"`
-	ClientID   string        `yaml:"client_id"`
-	IDTokenTTL time.Duration `yaml:"id_token_ttl"`
-}
-
-type webOIDCClientFile struct {
-	Client                oidcClientFile `yaml:",inline"`
-	Enabled               bool           `yaml:"enabled"`
-	RedirectURL           string         `yaml:"redirect_uri"`
-	StatusTokenFile       string         `yaml:"session_status_token_file"`
-	OfflineGrantTokenFile string         `yaml:"offline_grant_token_file"`
-	LegacyGrantTokenFile  string         `yaml:"model_grant_token_file"`
-}
-
-func loadOIDCClients(dir string) (OIDCClients, error) {
-	desktopPath := filepath.Join(dir, "desktop.yml")
-	desktop := oidcClientFile{IDTokenTTL: defaultDesktopIDTokenTTL}
-	if err := readOIDCClientFile(desktopPath, &desktop); err != nil {
-		return OIDCClients{}, err
-	}
-	if err := desktop.validate(desktopPath); err != nil {
-		return OIDCClients{}, err
-	}
-	if err := desktop.Policy.validate(true, false); err != nil {
-		return OIDCClients{}, fmt.Errorf("%s: %w", desktopPath, err)
-	}
-	clients := OIDCClients{
-		DesktopPolicy:     desktop.Policy,
-		DesktopClientID:   desktop.ClientID,
-		DesktopIDTokenTTL: desktop.IDTokenTTL,
-		Web:               WebOIDCRegistration{IDTokenTTL: defaultWebIDTokenTTL},
-	}
-
-	webPath := filepath.Join(dir, "bot-gateway-web.yml")
-	web := webOIDCClientFile{
-		Client:  oidcClientFile{IDTokenTTL: defaultWebIDTokenTTL},
-		Enabled: true,
-	}
-	if err := readOIDCClientFile(webPath, &web); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return clients, nil
+		if reg.Optional {
+			optional = append(optional, reg)
+		} else {
+			required = append(required, reg)
 		}
-		return OIDCClients{}, err
+		hasNative = hasNative || reg.ClientType == "native"
 	}
-	if !web.Enabled {
-		return clients, nil
+	// Losing the native registration would reactivate the old desktop ticket routes.
+	if !hasNative {
+		return nil, errors.New("expected an enabled native OIDC registration")
 	}
-	if err := web.Client.validate(webPath); err != nil {
-		return OIDCClients{}, err
-	}
-	resolve := func(path string) string {
-		if path != "" && !filepath.IsAbs(path) {
-			return filepath.Join(dir, path)
-		}
-		return path
-	}
-	if web.OfflineGrantTokenFile == "" {
-		web.OfflineGrantTokenFile = web.LegacyGrantTokenFile
-	} else if web.LegacyGrantTokenFile != "" && resolve(web.LegacyGrantTokenFile) != resolve(web.OfflineGrantTokenFile) {
-		return OIDCClients{}, errors.New("conflicting offline grant credentials")
-	}
-	if err := web.Client.Policy.validate(false, web.OfflineGrantTokenFile != ""); err != nil {
-		return OIDCClients{}, fmt.Errorf("%s: %w", webPath, err)
-	}
-	clients.Web = WebOIDCRegistration{
-		Policy:                web.Client.Policy,
-		ClientID:              web.Client.ClientID,
-		RedirectURL:           web.RedirectURL,
-		StatusTokenFile:       resolve(web.StatusTokenFile),
-		OfflineGrantTokenFile: resolve(web.OfflineGrantTokenFile),
-		IDTokenTTL:            web.Client.IDTokenTTL,
-	}
-	return clients, nil
+	// An optional registration must never shadow a required one.
+	return append(required, optional...), nil
 }
 
-func (client oidcClientFile) validate(path string) error {
-	id := client.ClientID
+func (c OIDCRegistration) validate() error {
+	id := c.ClientID
 	if id == "" || len(id) > 256 || strings.TrimSpace(id) != id || strings.IndexFunc(id, unicode.IsControl) >= 0 {
-		return fmt.Errorf("%s: invalid client_id", path)
+		return errors.New("invalid client_id")
 	}
-	if client.IDTokenTTL < time.Second || client.IDTokenTTL%time.Second != 0 {
-		return fmt.Errorf("%s: id_token_ttl must be a positive whole number of seconds", path)
+	if ttl := c.IDTokenTTL; ttl != nil && (*ttl < time.Second || *ttl%time.Second != 0) {
+		return errors.New("id_token_ttl must be a positive whole number of seconds")
 	}
-	return nil
+	switch c.ClientType {
+	case "native":
+		if c.Optional || c.RedirectURL != "" || c.StatusTokenFile != "" || c.OfflineGrantTokenFile != "" || c.LoopbackOnly || c.RequireLoginCredential {
+			return errors.New("native clients cannot use Web registration options")
+		}
+	case "web":
+		if c.RedirectURL == "" || c.StatusTokenFile == "" {
+			return errors.New("web clients require redirect_uri and session_status_token_file")
+		}
+	default:
+		return errors.New("client_type must be native or web")
+	}
+	return c.Policy.validate(c.ClientType == "native", c.OfflineGrantTokenFile != "")
 }
 
-func readOIDCClientFile(path string, dst any) error {
+func readOIDCClientFile(path string, dst *OIDCRegistration) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -207,11 +120,11 @@ func readOIDCClientFile(path string, dst any) error {
 	decoder := yaml.NewDecoder(file)
 	decoder.KnownFields(true)
 	if err := decoder.Decode(dst); err != nil {
-		return fmt.Errorf("parse %s: %w", path, err)
+		return err
 	}
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("%s: expected a single YAML document", path)
+		return errors.New("expected a single YAML document")
 	}
 	return nil
 }

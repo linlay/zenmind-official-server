@@ -2,6 +2,7 @@ package auth
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -18,30 +19,42 @@ func policyDuration(value *time.Duration, fallback time.Duration) time.Duration 
 }
 
 func (s *Server) codeTTL(client string) time.Duration {
-	return policyDuration(s.tokenPolicies[client].CodeTTL, s.desktopTicketTTL)
+	return policyDuration(s.tokenPolicy(client).CodeTTL, s.desktopTicketTTL)
 }
 
-func (s *Server) webClient(id string) *WebOIDCClient {
-	for _, registration := range []*WebOIDCClient{s.webOIDCClient, s.localGateway} {
-		if registration != nil && id != "" && id == registration.ClientID {
-			return registration
-		}
+func (s *Server) tokenPolicy(id string) config.TokenPolicy {
+	if c := s.oidcClients[id]; c != nil {
+		return c.Policy
 	}
-	return nil
+	return config.TokenPolicy{}
 }
 
 func (s *Server) isWebClient(id string) bool {
-	return s.webClient(id) != nil
+	c := s.oidcClients[id]
+	return c != nil && c.ClientType == "web"
+}
+
+func (s *Server) hasClientType(kind string) bool {
+	for _, c := range s.oidcClients {
+		if c.ClientType == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) registeredRedirect(client, redirect string) bool {
-	if registration := s.webClient(client); registration != nil {
-		return redirect == registration.RedirectURL
+	c := s.oidcClients[client]
+	if c == nil {
+		return false
 	}
-	return client != "" && client == s.desktopClientID && isAllowedDesktopCallbackURL(redirect)
+	if c.ClientType == "web" {
+		return redirect == c.RedirectURL
+	}
+	return c.ClientType == "native" && isAllowedDesktopCallbackURL(redirect)
 }
 
-func (s *Server) saveNativeGrant(r *http.Request, hash string, userID int64, nonce, scope string, now time.Time) error {
+func (s *Server) saveNativeGrant(r *http.Request, client, hash string, userID int64, nonce, scope string, now time.Time) error {
 	grants, ok := s.store.(oidcGrantStore)
 	if !ok {
 		return errors.New("native grant store unavailable")
@@ -50,27 +63,25 @@ func (s *Server) saveNativeGrant(r *http.Request, hash string, userID int64, non
 	if err != nil {
 		return err
 	}
-	return grants.createOIDCGrant(r.Context(), hash, oidcGrant{UserID: userID, Subject: subject, Nonce: nonce, Scope: scope}, now, now.Add(s.codeTTL(s.desktopClientID)))
+	return grants.createOIDCGrant(r.Context(), hash, oidcGrant{UserID: userID, Subject: subject, Nonce: nonce, Scope: scope}, now, now.Add(s.codeTTL(client)))
 }
 
 func (s *Server) oidcTokenResponse(client string, grant oidcGrant, role, nextRefresh string, refreshing bool, now time.Time) (map[string]any, error) {
-	if !s.permittedScopes(client, strings.Fields(grant.Scope)) {
+	c := s.oidcClients[client]
+	if c == nil || !s.permittedScopes(client, strings.Fields(grant.Scope)) {
 		return nil, ErrNotFound
 	}
 	signer := s.identitySigner
-	idTTL, accessTTL := s.desktopIDTokenTTL, signer.ttl
+	idTTL, accessTTL := policyDuration(c.IDTokenTTL, 24*time.Hour), signer.ttl
 	audiences := signer.audiences
 	scope := grant.Scope
 	claims := identityClaims{}
-	if s.isWebClient(client) {
-		idTTL, accessTTL = s.webIDTokenTTL, 5*time.Minute
-		if s.localGateway != nil && client == s.localGateway.ClientID && s.localIDTokenTTL > 0 {
-			idTTL = s.localIDTokenTTL
-		}
+	if c.ClientType == "web" {
+		idTTL, accessTTL = policyDuration(c.IDTokenTTL, 36*time.Hour), 5*time.Minute
 		audiences = []string{signer.issuer + "/api/userinfo"}
 	} else {
 		extra := desktopBusinessScope
-		if configured := s.tokenPolicies[client].ServiceScopes; configured != nil {
+		if configured := c.Policy.ServiceScopes; configured != nil {
 			extra = strings.Join(configured, " ")
 		}
 		if extra != "" {
@@ -80,7 +91,7 @@ func (s *Server) oidcTokenResponse(client string, grant oidcGrant, role, nextRef
 			claims.Role = &role
 		}
 	}
-	accessTTL = policyDuration(s.tokenPolicies[client].AccessTTL, accessTTL)
+	accessTTL = policyDuration(c.Policy.AccessTTL, accessTTL)
 	access, err := signer.issueWithPolicy(claims, grant.Subject, now, audiences, scope, accessTTL)
 	if err != nil {
 		return nil, err
@@ -94,22 +105,14 @@ func (s *Server) oidcTokenResponse(client string, grant oidcGrant, role, nextRef
 		return nil, err
 	}
 	response := map[string]any{"id_token": id, "access_token": access.Token, "token_type": "Bearer", "expires_in": int64(access.ExpiresAt.Sub(now) / time.Second), "scope": scope}
-	if s.tokenPolicies[client].Allows("refresh_token") {
+	if c.Policy.Allows("refresh_token") {
 		response["refresh_token"] = nextRefresh
 	}
 	return response, nil
 }
 
-func (s *Server) hasOIDCClients() bool {
-	return s.desktopClientID != "" || s.webOIDCClient != nil || s.localGateway != nil
-}
-
-func (s *Server) validateOIDCClient(w http.ResponseWriter, r *http.Request, client string) bool {
-	if client == "" || (client != s.desktopClientID && !s.isWebClient(client)) {
-		oauthError(w, 400, "invalid_client")
-		return false
-	}
-	if s.localGateway != nil && client == s.localGateway.ClientID && !s.localGateway.acceptsCredential(bearerTokenFromRequest(r)) {
+func (s *Server) authenticateLoginClient(w http.ResponseWriter, r *http.Request, client string) bool {
+	if c := s.oidcClients[client]; c == nil || c.RequireLoginCredential && !c.acceptsCredential(bearerTokenFromRequest(r)) {
 		oauthError(w, 401, "invalid_client")
 		return false
 	}
@@ -117,38 +120,24 @@ func (s *Server) validateOIDCClient(w http.ResponseWriter, r *http.Request, clie
 }
 
 func (s *Server) addClientMetadata(metadata map[string]any, issuer string) {
-	ids := []string{s.desktopClientID}
-	for _, c := range []*WebOIDCClient{s.webOIDCClient, s.localGateway} {
-		if c != nil {
-			ids = append(ids, c.ClientID)
-			metadata["session_status_endpoint"] = issuer + "/api/auth/session-status"
-		}
+	var scopes, allowed []string
+	if s.hasClientType("web") {
+		metadata["session_status_endpoint"] = issuer + "/api/auth/session-status"
 	}
-	var scopes []string
-	for _, id := range ids {
-		if id == "" {
-			continue
-		}
+	for _, id := range slices.Sorted(maps.Keys(s.oidcClients)) {
+		c := s.oidcClients[id]
 		for _, scope := range s.loginScopes(id) {
 			if !slices.Contains(scopes, scope) {
 				scopes = append(scopes, scope)
 			}
 		}
-	}
-	var allowed []string
-	for _, g := range []string{"authorization_code", "refresh_token"} {
-		for _, id := range ids {
-			if id != "" && s.tokenPolicies[id].Allows(g) {
-				allowed = append(allowed, g)
-				break
+		for _, grant := range []string{"authorization_code", "refresh_token", config.TokenExchangeGrant} {
+			if c.Policy.Allows(grant) && !slices.Contains(allowed, grant) {
+				allowed = append(allowed, grant)
 			}
 		}
-	}
-	if c := s.webOIDCClient; c != nil && c.OfflineGrantToken != "" && s.tokenPolicies[c.ClientID].Allows(config.TokenExchangeGrant) {
-		allowed = append(allowed, config.TokenExchangeGrant)
-		scope, _, _ := s.exchangePolicy()
-		if !slices.Contains(scopes, scope) {
-			scopes = append(scopes, scope)
+		if e := c.Policy.Exchange; e != nil && !slices.Contains(scopes, e.Scope) {
+			scopes = append(scopes, e.Scope)
 		}
 	}
 	metadata["grant_types_supported"] = allowed
@@ -156,7 +145,7 @@ func (s *Server) addClientMetadata(metadata map[string]any, issuer string) {
 }
 
 func (s *Server) loginScopes(client string) []string {
-	if configured := s.tokenPolicies[client].AllowedScopes; configured != nil {
+	if configured := s.tokenPolicy(client).AllowedScopes; configured != nil {
 		return configured
 	}
 	if s.isWebClient(client) {
@@ -164,6 +153,7 @@ func (s *Server) loginScopes(client string) []string {
 	}
 	return []string{"openid", "profile", "email"}
 }
+
 func (s *Server) permittedScopes(client string, scopes []string) bool {
 	allowed := s.loginScopes(client)
 	return slices.Contains(scopes, "openid") && !slices.ContainsFunc(scopes, func(scope string) bool { return !slices.Contains(allowed, scope) })

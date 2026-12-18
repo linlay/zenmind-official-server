@@ -21,57 +21,53 @@ func TestDesktopOIDCMySQLLifecycle(t *testing.T) {
 	if dsn == "" {
 		t.Skip("requires a disposable MySQL database")
 	}
-	statusToken, err := randomToken()
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name, nativeConfig, webConfig string
+		nativeTTL, webTTL             time.Duration
+	}{
+		{"defaults", "", "", 24 * time.Hour, 36 * time.Hour},
+		{"overrides", "id_token_ttl: 18h\n", "id_token_ttl: 30h\n", 18 * time.Hour, 30 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(name, contents string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, name := range []string{"first.key", "second.key"} {
+				token, err := randomToken()
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(name, token+"\n")
+			}
+			write("workstation.yml", "enabled: true\nclient_type: native\nclient_id: native-yaml\n"+tc.nativeConfig)
+			write("portal.yml", "enabled: true\nclient_type: web\nclient_id: web-yaml\nredirect_uri: https://web.example.test/yaml/callback\nsession_status_token_file: first.key\n"+tc.webConfig)
+			write("extra.yaml", "enabled: true\nclient_type: web\nclient_id: fixture-secondary\nredirect_uri: http://127.0.0.1:39111/fixture/callback\nsession_status_token_file: second.key\nloopback_only: true\nrequire_login_credential: true\n")
+			t.Setenv("OIDC_CLIENT_CONFIG_DIR", dir)
+			testDesktopOIDCLifecycle(t, dsn, tc.nativeTTL, tc.webTTL)
+		})
 	}
-	testDir := t.TempDir()
-	write := func(t *testing.T, name, contents string) string {
-		t.Helper()
-		path := filepath.Join(testDir, name)
-		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	const tokenFile = "gateway.key"
-	tokenPath := write(t, tokenFile, statusToken+"\n")
-
-	t.Run("environment", func(t *testing.T) {
-		t.Setenv("OIDC_CLIENT_CONFIG_DIR", "")
-		t.Setenv("DESKTOP_OIDC_CLIENT_ID", "native-env")
-		t.Setenv("DESKTOP_OIDC_ID_TOKEN_TTL", "")
-		t.Setenv("WEB_OIDC_CLIENT_ID", "gateway-env")
-		t.Setenv("WEB_OIDC_ID_TOKEN_TTL", "")
-		t.Setenv("WEB_OIDC_REDIRECT_URI", "https://web.example.test/login/callback")
-		t.Setenv("OIDC_SESSION_STATUS_TOKEN_FILE", tokenPath)
-		testDesktopOIDCLifecycle(t, dsn, 24*time.Hour, 36*time.Hour)
-	})
-	t.Run("yaml", func(t *testing.T) {
-		write(t, "desktop.yml", "client_id: native-yaml\nid_token_ttl: 18h\n")
-		write(t, "bot-gateway-web.yml", "enabled: true\nclient_id: gateway-yaml\nid_token_ttl: 30h\n"+
-			"redirect_uri: https://web.example.test/yaml/callback\nsession_status_token_file: "+tokenFile+"\n")
-		t.Setenv("OIDC_CLIENT_CONFIG_DIR", testDir)
-		t.Setenv("DESKTOP_OIDC_ID_TOKEN_TTL", "1h")
-		t.Setenv("WEB_OIDC_ID_TOKEN_TTL", "1h")
-		testDesktopOIDCLifecycle(t, dsn, 18*time.Hour, 30*time.Hour)
-	})
 }
 
 func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.Duration) {
 	t.Helper()
-	clients, err := config.OIDCClientsFromEnv()
+	registrations, err := config.LoadOIDCRegistrations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := clients.DesktopClientID
-	web, err := LoadWebOIDCClient(clients.Web.ClientID, clients.Web.RedirectURL, clients.Web.StatusTokenFile, "", client)
+	clients, err := LoadOIDCClients(registrations)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client == "" || web == nil {
-		t.Fatal("expected both OIDC clients")
+	const client = "native-yaml"
+	web, local := clients["web-yaml"], clients["fixture-secondary"]
+	if clients[client] == nil || web == nil || local == nil {
+		t.Fatal("missing OIDC registration")
 	}
+	localToken := local.StatusToken
 
 	store, err := OpenMySQL(t.Context(), dsn)
 	if err != nil {
@@ -117,19 +113,7 @@ func testDesktopOIDCLifecycle(t *testing.T, dsn string, desktopTTL, webTTL time.
 		}
 		assertVerified(email, true)
 	})
-	localToken, err := randomToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	local := &WebOIDCClient{ClientID: "fixture-secondary", RedirectURL: "http://127.0.0.1:39111/fixture/callback", StatusToken: localToken}
-	server := NewServer(store, ServerOptions{
-		LocalGateway:      local,
-		DesktopClientID:   client,
-		DesktopIDTokenTTL: clients.DesktopIDTokenTTL,
-		WebOIDCClient:     web,
-		WebIDTokenTTL:     clients.Web.IDTokenTTL,
-		DesktopJWT:        testDesktopJWTConfig(t),
-	})
+	server := NewServer(store, ServerOptions{OIDCClients: clients, DesktopJWT: testDesktopJWTConfig(t)})
 	signedInAt := time.Date(2026, time.December, 2, 4, 0, 0, 0, time.UTC)
 	now := signedInAt
 	server.now = func() time.Time { return now }

@@ -18,7 +18,7 @@ import (
 func (s *Server) oidcProviderReady(w http.ResponseWriter) bool {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	if !s.hasOIDCClients() || !s.identitySigner.configured() {
+	if len(s.oidcClients) == 0 || !s.identitySigner.configured() {
 		oauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 		return false
 	}
@@ -77,7 +77,7 @@ func (s *Server) oidcAuthorize(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_request")
 		return
 	}
-	if !s.tokenPolicies[client].Allows("authorization_code") {
+	if !s.tokenPolicy(client).Allows("authorization_code") {
 		oauthError(w, 400, "unauthorized_client")
 		return
 	}
@@ -123,7 +123,7 @@ func (s *Server) oidcAuthorize(w http.ResponseWriter, r *http.Request) {
 		if web {
 			err = s.saveWebGrant(r, client, hash, nonce, strings.Join(scopes, " "), now)
 		} else {
-			err = s.saveNativeGrant(r, hash, user.ID, nonce, strings.Join(scopes, " "), now)
+			err = s.saveNativeGrant(r, client, hash, user.ID, nonce, strings.Join(scopes, " "), now)
 		}
 	}
 	if err != nil {
@@ -150,7 +150,8 @@ func (s *Server) oidcClientForm(w http.ResponseWriter, r *http.Request) (url.Val
 		}
 	}
 	client := r.PostForm.Get("client_id")
-	if !s.validateOIDCClient(w, r, client) {
+	if client == "" || s.oidcClients[client] == nil {
+		oauthError(w, 400, "invalid_client")
 		return nil, false
 	}
 	return r.PostForm, true
@@ -167,7 +168,7 @@ func (s *Server) oidcToken(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "unsupported_grant_type")
 		return
 	}
-	if !s.tokenPolicies[client].Allows(grantType) {
+	if !s.tokenPolicy(client).Allows(grantType) {
 		oauthError(w, 400, "unauthorized_client")
 		return
 	}
@@ -177,6 +178,9 @@ func (s *Server) oidcToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if form.Has("grant_id") || form.Has("next_refresh_token") {
 		s.refreshOfflineGrant(w, r, form)
+		return
+	}
+	if !s.authenticateLoginClient(w, r, client) {
 		return
 	}
 	web := s.isWebClient(client)
@@ -217,7 +221,7 @@ func (s *Server) oidcToken(w http.ResponseWriter, r *http.Request) {
 	}
 	var response map[string]any
 	if err == nil {
-		err = st.rotateOIDCGrant(r.Context(), hash, refresh, web, nextHash, now, now.Add(policyDuration(s.tokenPolicies[client].RefreshTTL, s.sessionTTL)), func(grant oidcGrant, role string) error {
+		err = st.rotateOIDCGrant(r.Context(), hash, refresh, web, nextHash, now, now.Add(policyDuration(s.tokenPolicy(client).RefreshTTL, s.sessionTTL)), func(grant oidcGrant, role string) error {
 			var issueErr error
 			response, issueErr = s.oidcTokenResponse(client, grant, role, next, refresh, now)
 			return issueErr
@@ -251,7 +255,7 @@ func (s *Server) signIDToken(client, sub, nonce, sid string, now time.Time, ttl 
 
 func (s *Server) oidcRevoke(w http.ResponseWriter, r *http.Request) {
 	form, ok := s.oidcClientForm(w, r)
-	if !ok {
+	if !ok || !s.authenticateLoginClient(w, r, form.Get("client_id")) {
 		return
 	}
 	st, ok := s.store.(oidcGrantStore)

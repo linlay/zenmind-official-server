@@ -13,9 +13,9 @@ func TestMobileEmailTokenWithDesktopOIDC(t *testing.T) {
 	cfg := testDesktopJWTConfig(t)
 	cfg.UsePublicSubject = true
 	h := NewServer(newMemoryStore(), ServerOptions{
-		DesktopClientID: "zenmind-desktop",
-		DesktopJWT:      cfg,
-		Mailer:          mailer,
+		OIDCClients: map[string]*OIDCClient{"native": fixtureClient("native", "native")},
+		DesktopJWT:  cfg,
+		Mailer:      mailer,
 	}).Routes()
 
 	post := func(path, body string, cookie *http.Cookie, csrf string, want int) *httptest.ResponseRecorder {

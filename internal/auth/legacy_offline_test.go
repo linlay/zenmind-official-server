@@ -9,9 +9,9 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
+	"github.com/linlay/zenmind-official-server/internal/config"
 )
 
 // Each ID names one explicit consent. A NULL hash is a revocation tombstone:
@@ -26,10 +26,21 @@ const botOfflineSchema = `CREATE TABLE IF NOT EXISTS auth_bot_model_grant (
 	FOREIGN KEY (USER_ID_) REFERENCES auth_user(ID_) ON DELETE CASCADE
 ) ENGINE=InnoDB`
 
-func TestBotOfflineMySQL(t *testing.T) {
+func TestRetiredGrantEndpoints(t *testing.T) {
+	server := NewServer(newMemoryStore(), ServerOptions{}).Routes()
+	for _, path := range []string{"/api/auth/bot-model-grant", "/api/auth/bot-model-grant/refresh", "/api/auth/bot-model-grant/status", "/api/auth/bot-model-grant/revoke", "/api/auth/bot-model-token"} {
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, httptest.NewRequest("POST", path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s is still registered: %d", path, rec.Code)
+		}
+	}
+}
+
+func TestRejectUnboundOfflineGrantMySQL(t *testing.T) {
 	dsn := os.Getenv("TEST_DESKTOP_OIDC_MYSQL_DSN")
 	if dsn == "" {
-		t.Skip("requires a disposable MySQL database")
+		t.Skip("requires disposable MySQL")
 	}
 	ctx := t.Context()
 	db, err := OpenMySQL(ctx, dsn)
@@ -50,108 +61,51 @@ func TestBotOfflineMySQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	web := &WebOIDCClient{ClientID: "gateway", OfflineGrantToken: uuid.NewString(), StatusToken: uuid.NewString()}
-	s := NewServer(db, ServerOptions{WebOIDCClient: web, DesktopJWT: testDesktopJWTConfig(t)})
-	handler := s.Routes()
-	now := time.Now().UTC()
-	s.now = func() time.Time { return now }
-	session, _, _, err := s.createSession(httptest.NewRequest("GET", "/", nil), user.ID)
+	c := fixtureClient("renamed", "web")
+	c.OfflineGrantToken = uuid.NewString()
+	c.Policy = config.TokenPolicy{GrantTypes: []string{"refresh_token", config.TokenExchangeGrant}, Exchange: &config.ExchangePolicy{Scope: "models:invoke", Audience: "zenmind-services"}}
+	server := NewServer(db, ServerOptions{OIDCClients: map[string]*OIDCClient{c.ClientID: c}, DesktopJWT: testDesktopJWTConfig(t)})
+	handler := server.Routes()
+	sub, err := server.jwtSubject(ctx, user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sub, err := s.jwtSubject(ctx, user.ID)
+	grant, binding := uuid.NewString(), uuid.NewString()
+	current, err := randomToken()
 	if err != nil {
 		t.Fatal(err)
 	}
-	bot, grant := uuid.NewString(), uuid.NewString()
-	secret := func() string {
-		x, err := randomToken()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return x
-	}
-	initial, next, third := secret(), secret(), secret()
-	send := func(action, key string, data map[string]string, status int) {
-		t.Helper()
-		body, _ := json.Marshal(data)
-		req := httptest.NewRequest("POST", "/api/auth/bot-model-grant"+action, bytes.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+key)
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, req)
-		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("%s HTTP %d, want %d", action, w.Code, status)
-		}
-		if status == 200 {
-			var out struct {
-				TTL int `json:"expires_in"`
-			}
-			if json.Unmarshal(w.Body.Bytes(), &out) != nil || out.TTL != 1800 {
-				t.Fatal("incorrect grant lifetime")
-			}
-		}
-	}
-	create := map[string]string{"grant_id": grant, "bot_id": bot, "sub": sub, "sid": tokenHash(session), "refresh_hash": tokenHash(initial)}
-	send("", web.StatusToken, create, 401)
-	create["sub"] = "other-owner"
-	send("", web.OfflineGrantToken, create, 403)
-	create["sub"] = sub
-	send("", web.OfflineGrantToken, create, 200)
-	if err := db.RevokeSession(ctx, tokenHash(session)); err != nil {
+	next, err := randomToken()
+	if err != nil {
 		t.Fatal(err)
 	}
-	now = now.AddDate(20, 0, 0)
-	send("", web.OfflineGrantToken, create, 403)
-	change := map[string]string{"grant_id": grant, "bot_id": bot, "sub": sub, "refresh_token": initial, "next_refresh_token": next}
-	change["bot_id"] = uuid.NewString()
-	send("/refresh", web.OfflineGrantToken, change, 403)
-	change["bot_id"] = bot
-	change["sub"] = "other-owner"
-	send("/refresh", web.OfflineGrantToken, change, 403)
-	change["sub"] = sub
-	send("/refresh", web.OfflineGrantToken, change, 200)
-	// An in-flight legacy rotation can be retried through the new token endpoint
-	// without a resource identifier or an active login session.
-	form := url.Values{"client_id": {web.ClientID}, "grant_type": {"refresh_token"}, "grant_id": {grant}, "sub": {sub}, "refresh_token": {initial}, "next_refresh_token": {next}}
+	if _, err := db.db.ExecContext(ctx, "INSERT INTO auth_bot_model_grant (GRANT_ID_,BOT_ID_,USER_ID_,SUBJECT_,REFRESH_HASH_) VALUES (?,?,?,?,?)", grant, binding, user.ID, sub, tokenHash(current)); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {c.ClientID}, "grant_id": {grant}, "sub": {sub}, "refresh_token": {current}, "next_refresh_token": {next}}
 	req := httptest.NewRequest("POST", "/oauth2/token", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Authorization", "Bearer "+web.OfflineGrantToken)
+	req.Header.Set("Authorization", "Bearer "+c.OfflineGrantToken)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	var reply struct {
-		Token string `json:"access_token"`
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "invalid_grant") {
+		t.Fatal("unbound refresh accepted", rec.Code, rec.Body.String())
 	}
-	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &reply) != nil {
-		t.Fatal("legacy refresh migration failed", rec.Code)
+	for _, tc := range []struct {
+		action string
+		want   int
+	}{{"status", 403}, {"revoke", 204}} {
+		data, _ := json.Marshal(map[string]string{"client_id": c.ClientID, "sub": sub, "grant_id": grant})
+		req := httptest.NewRequest("POST", "/api/auth/grants/"+tc.action, bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer "+c.OfflineGrantToken)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatal(tc.action, rec.Code)
+		}
 	}
-	claims := decodeTestJWTClaims(t, reply.Token)
-	if claims["bot_id"] != nil || claims["grant_id"] != grant || claims["client_id"] != web.ClientID {
-		t.Fatal("legacy identity leaked")
+	var hash string
+	if err := db.db.QueryRowContext(ctx, "SELECT REFRESH_HASH_ FROM auth_bot_model_grant WHERE GRANT_ID_=? AND BOT_ID_=?", grant, binding).Scan(&hash); err != nil || hash != tokenHash(current) {
+		t.Fatal("unbound row was changed", err)
 	}
-	send("/refresh", web.OfflineGrantToken, change, 200) // replay with the current successor proves possession
-	change["next_refresh_token"] = third
-	send("/refresh", web.OfflineGrantToken, change, 403)
-	change["refresh_token"] = next
-	send("/refresh", web.OfflineGrantToken, change, 200)
-	status := map[string]string{"grant_id": grant, "bot_id": bot, "sub": sub}
-	if _, err := db.db.ExecContext(ctx, "UPDATE auth_user SET ENABLED_=0 WHERE ID_=?", user.ID); err != nil {
-		t.Fatal(err)
-	}
-	send("/status", web.OfflineGrantToken, status, 403)
-	change["refresh_token"], change["next_refresh_token"] = third, secret()
-	send("/refresh", web.OfflineGrantToken, change, 403)
-	if _, err := db.db.ExecContext(ctx, "UPDATE auth_user SET ENABLED_=1 WHERE ID_=?", user.ID); err != nil {
-		t.Fatal(err)
-	}
-	send("/status", web.OfflineGrantToken, status, 204)
-	send("/revoke", web.OfflineGrantToken, status, 204)
-	send("/refresh", web.OfflineGrantToken, change, 403)
-	send("/status", web.OfflineGrantToken, status, 403)
-	session, _, _, err = s.createSession(httptest.NewRequest(http.MethodGet, "/", nil), user.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	create["sid"] = tokenHash(session)
-	send("", web.OfflineGrantToken, create, 403) // delayed enrollment cannot resurrect the tombstone
-	t.Log("renewed 20 years after logout, then rejected retired, disabled and revoked credentials")
 }

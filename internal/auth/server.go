@@ -18,14 +18,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/linlay/zenmind-official-server/internal/config"
 	"github.com/linlay/zenmind-official-server/internal/release"
 	"golang.org/x/crypto/bcrypt"
 )
 
 type Server struct {
-	tokenPolicies      map[string]config.TokenPolicy
-	localIDTokenTTL    time.Duration
+	oidcClients        map[string]*OIDCClient
 	offlineAccessTTL   time.Duration
 	ssoBridgeHeader    string
 	identityHeaders    []string
@@ -40,15 +38,9 @@ type Server struct {
 	authSuccessURL     string
 	authFailureURL     string
 	ssoBridgeToken     string
-	desktopClientID    string
-	desktopIDTokenTTL  time.Duration
-	webIDTokenTTL      time.Duration
 	desktopSSOProvider string
 	desktopTicketTTL   time.Duration
 	identitySigner     *identityJWTSigner
-	webOIDCClient      *WebOIDCClient
-	localGateway       *WebOIDCClient
-	legacyServiceToken string
 	marketServerURL    string
 	marketProxyToken   string
 	marketJWTAudience  string
@@ -63,8 +55,7 @@ type Server struct {
 }
 
 type ServerOptions struct {
-	TokenPolicies      map[string]config.TokenPolicy
-	LocalIDTokenTTL    time.Duration
+	OIDCClients        map[string]*OIDCClient
 	OfflineAccessTTL   time.Duration
 	SSOHeaderPrefix    string
 	LegacyHeaderPrefix string
@@ -77,15 +68,9 @@ type ServerOptions struct {
 	AuthSuccessURL     string
 	AuthFailureURL     string
 	SSOBridgeToken     string
-	DesktopClientID    string
-	DesktopIDTokenTTL  time.Duration
-	WebIDTokenTTL      time.Duration
 	DesktopSSOProvider string
 	DesktopTicketTTL   time.Duration
 	DesktopJWT         DesktopJWTConfig
-	WebOIDCClient      *WebOIDCClient
-	LocalGateway       *WebOIDCClient
-	LegacyServiceToken string
 	MarketServerURL    string
 	MarketProxyToken   string
 	MarketJWTAudience  string
@@ -105,14 +90,6 @@ func NewServer(store Store, opts ServerOptions) *Server {
 	sessionTTL := opts.SessionTTL
 	if sessionTTL <= 0 {
 		sessionTTL = 24 * time.Hour
-	}
-	desktopIDTokenTTL := opts.DesktopIDTokenTTL
-	if desktopIDTokenTTL < time.Second {
-		desktopIDTokenTTL = 24 * time.Hour
-	}
-	webIDTokenTTL := opts.WebIDTokenTTL
-	if webIDTokenTTL < time.Second {
-		webIDTokenTTL = 36 * time.Hour
 	}
 	desktopTicketTTL := opts.DesktopTicketTTL
 	if desktopTicketTTL <= 0 {
@@ -167,15 +144,11 @@ func NewServer(store Store, opts ServerOptions) *Server {
 		opts.OfflineAccessTTL = 30 * time.Minute
 	}
 	return &Server{
-		tokenPolicies:      opts.TokenPolicies,
-		localIDTokenTTL:    opts.LocalIDTokenTTL,
+		oidcClients:        opts.OIDCClients,
 		offlineAccessTTL:   opts.OfflineAccessTTL,
 		ssoBridgeHeader:    prefix + "-SSO-Bridge-Token",
 		identityHeaders:    identityHeaders,
 		store:              store,
-		desktopClientID:    opts.DesktopClientID,
-		desktopIDTokenTTL:  desktopIDTokenTTL,
-		webIDTokenTTL:      webIDTokenTTL,
 		cookieName:         cookieName,
 		cookieSecure:       opts.CookieSecure,
 		sessionTTL:         sessionTTL,
@@ -189,9 +162,6 @@ func NewServer(store Store, opts ServerOptions) *Server {
 		desktopSSOProvider: normalizeDesktopSSOProvider(opts.DesktopSSOProvider),
 		desktopTicketTTL:   desktopTicketTTL,
 		identitySigner:     newIdentityJWTSigner(opts.DesktopJWT),
-		webOIDCClient:      opts.WebOIDCClient,
-		localGateway:       opts.LocalGateway,
-		legacyServiceToken: opts.LegacyServiceToken,
 		marketServerURL:    strings.TrimRight(strings.TrimSpace(opts.MarketServerURL), "/"),
 		marketProxyToken:   strings.TrimSpace(opts.MarketProxyToken),
 		marketJWTAudience:  marketJWTAudience,
@@ -229,7 +199,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/google/start", s.googleStart)
 	mux.HandleFunc("GET /api/auth/google/callback", s.googleCallback)
 	mux.HandleFunc("GET /api/v1/auth/google/callback", s.googleCallback)
-	if s.desktopClientID == "" {
+	if !s.hasClientType("native") {
 		mux.HandleFunc("GET /api/auth/google/desktop/start", s.googleDesktopStart)
 		mux.HandleFunc("GET /api/auth/desktop-sso/start", s.desktopSsoStart)
 		mux.HandleFunc("GET /api/auth/desktop-sso/continue", s.desktopSsoContinue)
@@ -242,7 +212,6 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/auth/avatar/{version}", s.avatar)
 
 	mux.HandleFunc("POST /api/auth/grants/{action}", s.offlineGrant)
-	s.registerLegacyGrantRoutes(mux)
 	mux.HandleFunc("POST /api/auth/session-status", s.oidcSessionStatus)
 	mux.HandleFunc("GET /api/userinfo", s.userInfo)
 	mux.HandleFunc("GET /api/userinfo/avatar/{version}", s.userInfoAvatar)
