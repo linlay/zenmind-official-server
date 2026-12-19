@@ -66,3 +66,23 @@ func TestOfflineAccessTTL(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopErrorConfiguration(t *testing.T) {
+	brandEnv(t)
+	t.Setenv("DESKTOP_ERRORS_DB_PATH", "")
+	t.Setenv("DESKTOP_ERROR_MAPS_DIR", "")
+	for _, flag := range []string{"", "bad", "false"} {
+		t.Setenv("DESKTOP_ERRORS_ENABLED", flag)
+		cfg, err := FromEnv()
+		if err != nil || cfg.DesktopErrorsEnabled || cfg.DesktopErrorsDBPath != "/data/desktop-errors.sqlite" || cfg.DesktopErrorMapsDir != "" {
+			t.Fatal("expected optional storage defaults", err)
+		}
+	}
+	t.Setenv("DESKTOP_ERRORS_ENABLED", "true")
+	t.Setenv("DESKTOP_ERRORS_DB_PATH", "/data/errors.db")
+	t.Setenv("DESKTOP_ERROR_MAPS_DIR", "/maps")
+	cfg, err := FromEnv()
+	if err != nil || !cfg.DesktopErrorsEnabled || cfg.DesktopErrorsDBPath != "/data/errors.db" || cfg.DesktopErrorMapsDir != "/maps" {
+		t.Fatal("expected explicit reporting configuration", err)
+	}
+}

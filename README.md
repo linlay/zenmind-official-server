@@ -17,6 +17,7 @@ Go 1.26 backend for the ZenMind official site login flow.
 ## API
 
 - `GET /api/health`
+- `POST /api/desktop/errors` and [Desktop error administration](docs/接口.md)
 - `GET /api/updates/desktop-latest.json`
 - `POST /api/auth/login` for local administrators
 - `POST /api/auth/password/login` with email and password
@@ -247,3 +248,19 @@ Test and production feeds are isolated by their configured URLs/domains. Manifes
 ### Desktop login-session proof
 
 Desktop SSO JWTs omit the website login session creation time. Deploy the Tunnel Hub and update Desktop before removing the claim at issuance.
+
+## Desktop 异常监控
+
+官网直接处理[异常接口 v1](docs/接口.md)，使用现有管理员会话和单实例进程。默认关闭。启用前先在测试环境完成以下配置。
+
+1. 将 `DESKTOP_ERRORS_ENABLED` 设为 `true`，确认官网容器用户能在已有数据卷创建独立文件 `DESKTOP_ERRORS_DB_PATH=/data/desktop-errors.sqlite`。不要指向安装包与下载统计库、静态目录或共享网络文件系统。SQLite 打开失败时官网仍启动，异常接口返回 503。修复路径或权限后重新部署官网服务。
+2. 如需源码定位，把可信构建归档按[私有目录格式](internal/errormaps/README.md)放入网站和构建上下文之外的宿主机目录。Compose 使用 `DESKTOP_ERROR_MAPS_HOST_DIR` 指定该目录，只读挂载到容器的 `/private-error-maps`。将 `DESKTOP_ERROR_MAPS_DIR` 设为此容器路径，留空即关闭定位。映射缺失或损坏时保留打包位置。不要让静态资源或安装包下载服务访问这些文件。
+3. 网关沿用官网 API 上游，限制允许的 Host，并保留外部域名和端口。只在 `TRUSTED_PROXY_CIDRS` 中信任真实网关，由它覆盖 `X-Real-IP` 和 `X-Forwarded-Proto`。公网仅开放 HTTPS。关闭异常路径的访问日志、请求正文采样、缓存及重定向。匿名接收路径移除 Cookie 和 Authorization，管理路径保留会话、Origin 和防跨站令牌。不要开放后端直连。
+4. 用合成事件核对接收、重复提交、筛选、状态和映射，确认登录、下载与更新清单仍可用，再分环境启用客户端地址。客户端需用户主动授权。紧急停收可先在网关阻断匿名 POST。关闭服务端开关会同时停用查询和状态更新，回滚时保留数据库和私有映射。
+
+在本仓库用 Go 1.26 运行下列离线回归。依赖应已缓存，测试仅使用进程内请求、合成会话和临时目录。
+
+```sh
+GOPROXY=off go test -mod=readonly -count=1 -race ./internal/desktoperrors ./internal/errormaps
+GOPROXY=off go test -mod=readonly -count=1 -race -run 'Test(DesktopErrors|DesktopErrorConfiguration|OptionalDesktopErrorStore|AdminNamedUpdates)' ./internal/auth ./internal/config ./cmd/server
+```

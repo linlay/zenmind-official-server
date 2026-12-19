@@ -64,6 +64,9 @@ type Config struct {
 	MarketProxyToken      string
 	SQLiteDBPath          string
 	UpdatesDir            string
+	DesktopErrorsEnabled  bool
+	DesktopErrorsDBPath   string
+	DesktopErrorMapsDir   string
 }
 
 func FromEnv() (Config, error) {
@@ -117,6 +120,9 @@ func FromEnv() (Config, error) {
 		MarketProxyToken:      os.Getenv("MARKET_PROXY_TOKEN"),
 		SQLiteDBPath:          env(sqliteDBPathEnv, defaultSQLiteDBPath),
 		UpdatesDir:            env("UPDATES_DIR", "/data/updates"),
+		DesktopErrorsEnabled:  envBool("DESKTOP_ERRORS_ENABLED", false),
+		DesktopErrorsDBPath:   strings.TrimSpace(env("DESKTOP_ERRORS_DB_PATH", "/data/desktop-errors.sqlite")),
+		DesktopErrorMapsDir:   strings.TrimSpace(os.Getenv("DESKTOP_ERROR_MAPS_DIR")),
 	}
 
 	if err := cfg.configureBrand(defaults); err != nil {

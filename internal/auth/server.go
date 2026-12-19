@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/linlay/zenmind-official-server/internal/desktoperrors"
+	"github.com/linlay/zenmind-official-server/internal/errormaps"
 	"github.com/linlay/zenmind-official-server/internal/release"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -48,6 +50,9 @@ type Server struct {
 	mailer             Mailer
 	installerCatalog   release.Catalog
 	desktopUpdates     release.DesktopUpdateCatalog
+	desktopErrors      *desktoperrors.Store
+	resolveErrorFrames func(context.Context, []errormaps.Frame) []errormaps.Location
+	reportLimit        reportLimiter
 	downloadStore      DownloadStore
 	avatarProxy        *avatarProxy
 	rateLimiter        *rateLimiter
@@ -78,6 +83,8 @@ type ServerOptions struct {
 	Mailer             Mailer
 	InstallerCatalog   release.Catalog
 	DesktopUpdates     release.DesktopUpdateCatalog
+	DesktopErrors      *desktoperrors.Store
+	ErrorMapsDir       string
 	DownloadStore      DownloadStore
 	AvatarProxy        AvatarProxyConfig
 }
@@ -143,7 +150,7 @@ func NewServer(store Store, opts ServerOptions) *Server {
 	if opts.OfflineAccessTTL <= 0 {
 		opts.OfflineAccessTTL = 30 * time.Minute
 	}
-	return &Server{
+	server := &Server{
 		oidcClients:        opts.OIDCClients,
 		offlineAccessTTL:   opts.OfflineAccessTTL,
 		ssoBridgeHeader:    prefix + "-SSO-Bridge-Token",
@@ -169,11 +176,16 @@ func NewServer(store Store, opts ServerOptions) *Server {
 		mailer:             mailer,
 		installerCatalog:   opts.InstallerCatalog,
 		desktopUpdates:     opts.DesktopUpdates,
+		desktopErrors:      opts.DesktopErrors,
 		downloadStore:      downloadStore,
 		avatarProxy:        newAvatarProxy(opts.AvatarProxy),
 		rateLimiter:        newRateLimiter(),
 		now:                time.Now,
 	}
+	if opts.DesktopErrors != nil && opts.ErrorMapsDir != "" {
+		server.resolveErrorFrames = errormaps.New(opts.ErrorMapsDir).Resolve
+	}
+	return server
 }
 
 func (s *Server) Routes() http.Handler {
@@ -186,6 +198,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/installers", s.installers)
 	mux.HandleFunc("GET /api/updates/{name}", s.desktopLatest)
+	mux.HandleFunc("POST /api/desktop/errors", s.reportDesktopError)
+	mux.HandleFunc("GET /api/admin/desktop-errors", s.adminDesktopErrors)
+	mux.HandleFunc("GET /api/admin/desktop-errors/{id}", s.adminDesktopErrors)
+	mux.HandleFunc("PUT /api/admin/desktop-errors/{id}", s.adminDesktopErrors)
 	mux.HandleFunc("GET /api/admin/updates", s.adminUpdateList)
 	mux.HandleFunc("GET /api/admin/updates/{name}", s.adminUpdateDetail)
 	mux.HandleFunc("GET /api/admin/updates/{name}/history", s.adminUpdateHistory)

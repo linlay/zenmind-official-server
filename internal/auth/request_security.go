@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/subtle"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -139,16 +140,7 @@ func (s *Server) validRequestOrigin(r *http.Request) bool {
 		return false
 	}
 
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	if isIPInPrefixes(validRemoteIP(r.RemoteAddr), s.trustedProxyCIDRs) {
-		if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); forwarded == "http" || forwarded == "https" {
-			scheme = forwarded
-		}
-	}
-	requestOrigin := scheme + "://" + r.Host
+	requestOrigin := s.requestOrigin(r)
 	if strings.EqualFold(rawOrigin, requestOrigin) {
 		return true
 	}
@@ -173,4 +165,42 @@ func validRemoteIP(value string) string {
 		value = host
 	}
 	return validHeaderIP(value)
+}
+
+func (s *Server) requestOrigin(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if isIPInPrefixes(validRemoteIP(r.RemoteAddr), s.trustedProxyCIDRs) {
+		if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]); forwarded == "http" || forwarded == "https" {
+			scheme = forwarded
+		}
+	}
+	return scheme + "://" + r.Host
+}
+
+func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) (User, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if len(r.CookiesNamed(s.cookieName)) != 1 {
+		writeError(w, 401, "unauthorized", "Login required.")
+		return User{}, false
+	}
+	user, err := s.currentUser(r)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeError(w, 401, "unauthorized", "Login required.")
+		} else {
+			writeError(w, 403, "forbidden", "Administrator access required.")
+		}
+		return User{}, false
+	}
+	if !user.Enabled || (user.Role != "admin" && user.Role != "administrator") {
+		writeError(w, 403, "forbidden", "Administrator access required.")
+		return User{}, false
+	}
+	if r.Method == http.MethodPut && !s.requireCSRF(w, r) {
+		return User{}, false
+	}
+	return user, true
 }

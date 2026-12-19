@@ -16,3 +16,5 @@ subjectmap*.csv
 /backups/
 *.log
 .DS_Store
+
+/private-error-maps/

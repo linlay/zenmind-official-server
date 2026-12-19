@@ -56,21 +56,8 @@ func (s *Server) updateError(w http.ResponseWriter, err error) {
 	}
 }
 func (s *Server) updateAdmin(w http.ResponseWriter, r *http.Request) (User, bool) {
-	w.Header().Set("Cache-Control", "no-store")
-	user, err := s.currentUser(r)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			writeError(w, 401, "unauthorized", "Login required.")
-		} else {
-			writeError(w, 403, "forbidden", "Administrator access required.")
-		}
-		return User{}, false
-	}
-	if user.Role != "admin" && user.Role != "administrator" {
-		writeError(w, 403, "forbidden", "Administrator access required.")
-		return User{}, false
-	}
-	if r.Method == http.MethodPut && !s.requireCSRF(w, r) {
+	user, ok := s.requireAdmin(w, r)
+	if !ok {
 		return User{}, false
 	}
 	if s.desktopUpdates == nil {

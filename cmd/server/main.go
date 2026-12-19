@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/linlay/zenmind-official-server/internal/auth"
 	"github.com/linlay/zenmind-official-server/internal/config"
+	"github.com/linlay/zenmind-official-server/internal/desktoperrors"
 	"github.com/linlay/zenmind-official-server/internal/release"
 )
 
@@ -87,6 +90,11 @@ func run() error {
 	}
 	defer updateFiles.Close()
 
+	reports := openDesktopErrors(ctx, cfg)
+	if reports != nil {
+		defer reports.Close()
+	}
+
 	app := auth.NewServer(store, auth.ServerOptions{
 		OIDCClients:        clients,
 		SSOHeaderPrefix:    cfg.SSOHeaderPrefix,
@@ -134,6 +142,8 @@ func run() error {
 		MarketJWTTTL:      cfg.MarketJWTTTL,
 		InstallerCatalog:  installerCatalog,
 		DesktopUpdates:    updateFiles,
+		DesktopErrors:     reports,
+		ErrorMapsDir:      cfg.DesktopErrorMapsDir,
 		DownloadStore:     downloadStore,
 		Mailer: auth.NewSMTPMailer(auth.SMTPMailerConfig{
 			BrandName: cfg.BrandName,
@@ -170,4 +180,28 @@ func run() error {
 		}
 		return err
 	}
+}
+
+// Keep reporting optional. Never fall back to the installer/download database.
+func openDesktopErrors(ctx context.Context, cfg config.Config) *desktoperrors.Store {
+	if !cfg.DesktopErrorsEnabled {
+		return nil
+	}
+	path := cfg.DesktopErrorsDBPath
+	site, err := filepath.Abs(strings.TrimSpace(cfg.SQLiteDBPath))
+	siteInfo, _ := os.Stat(site)
+	reportInfo, _ := os.Stat(path)
+	if err != nil || !filepath.IsAbs(path) || filepath.Clean(path) == site || strings.Contains(path, "?") ||
+		(reportInfo != nil && (!reportInfo.Mode().IsRegular() || os.SameFile(siteInfo, reportInfo))) {
+		log.Print("desktop errors unavailable: configure a separate absolute SQLite path")
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	store, err := desktoperrors.Open(ctx, path)
+	if err != nil {
+		log.Print("desktop errors unavailable: check SQLite file and directory permissions")
+		return nil
+	}
+	return store
 }

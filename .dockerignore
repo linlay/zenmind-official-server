@@ -13,3 +13,5 @@ configs/subject-migration
 **/subjectmap*.csv
 backups
 *.log
+
+private-error-maps
