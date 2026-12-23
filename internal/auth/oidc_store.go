@@ -27,8 +27,8 @@ const desktopRefreshSchema = `CREATE TABLE IF NOT EXISTS auth_desktop_refresh (
 ) ENGINE=InnoDB`
 
 type oidcGrant struct {
-	UserID                             int64
-	Subject, Nonce, Scope, SessionHash string
+	UserID                                          int64
+	Subject, Nonce, Scope, SessionHash, DisplayName string
 }
 
 type oidcGrantStore interface {
@@ -64,9 +64,9 @@ func (s *MySQLStore) rotateOIDCGrant(ctx context.Context, hash string, refresh, 
 	defer tx.Rollback()
 	var current, role string
 	var enabled bool
-	err = tx.QueryRowContext(ctx, `SELECT g.USER_ID_, g.SUBJECT_, g.NONCE_, g.SCOPE_, g.SESSION_HASH_, g.CURRENT_REFRESH_, u.ROLE_, u.ENABLED_
+	err = tx.QueryRowContext(ctx, `SELECT g.USER_ID_, g.SUBJECT_, g.NONCE_, g.SCOPE_, g.SESSION_HASH_, g.CURRENT_REFRESH_, u.ROLE_, u.ENABLED_, u.DISPLAY_NAME_
 		FROM auth_desktop_grant g JOIN auth_user u ON u.ID_ = g.USER_ID_
-		WHERE g.GRANT_HASH_ = ? AND g.EXPIRES_AT_ > ? FOR UPDATE`, key, now).Scan(&grant.UserID, &grant.Subject, &grant.Nonce, &grant.Scope, &grant.SessionHash, &current, &role, &enabled)
+		WHERE g.GRANT_HASH_ = ? AND g.EXPIRES_AT_ > ? FOR UPDATE`, key, now).Scan(&grant.UserID, &grant.Subject, &grant.Nonce, &grant.Scope, &grant.SessionHash, &current, &role, &enabled, &grant.DisplayName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}

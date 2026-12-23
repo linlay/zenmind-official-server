@@ -22,3 +22,16 @@ func TestDesktopJWTDoesNotExposeLoginSession(t *testing.T) {
 		}
 	}
 }
+
+func TestTelemetrySessionAccess(t *testing.T) {
+	cfg := testDesktopJWTConfig(t)
+	cfg.SessionServiceScopes = []string{"telemetry"}
+	token, err := newIdentityJWTSigner(cfg).issue("user", "subject", time.Now(), "Sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := decodeTestJWTClaims(t, token.Token)
+	if c["name"] != "Sample" || c["email"] != nil || c["scope"] != "profile telemetry" {
+		t.Fatal("missing telemetry claims or unexpected email")
+	}
+}

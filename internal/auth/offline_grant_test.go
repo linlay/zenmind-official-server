@@ -259,3 +259,25 @@ token_exchange: {scope: "%[4]s", audience: "%[5]s", access_token_ttl: 17m}
 	manage(web, "status", 403)
 	send(refresh, web.OfflineGrantToken, 400)
 }
+
+func TestTelemetryNativeAccess(t *testing.T) {
+	client := fixtureClient("native", "native")
+	client.Policy.ServiceScopes = []string{"telemetry"}
+	s := NewServer(newMemoryStore(), ServerOptions{OIDCClients: map[string]*OIDCClient{"native": client}, DesktopJWT: testDesktopJWTConfig(t)})
+	for _, renew := range []bool{false, true} {
+		result, err := s.oidcTokenResponse("native", oidcGrant{Subject: "user:1", Scope: "openid", DisplayName: "Example"}, "user", "", renew, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		access := result["access_token"].(string)
+		header, _, err := jwt.NewParser().ParseUnverified(access, jwt.MapClaims{})
+		claims := decodeTestJWTClaims(t, access)
+		if err != nil || header.Header["typ"] != "at+jwt" || claims["name"] != "Example" || claims["sub"] != "user:1" || claims["scope"] != "openid telemetry" {
+			t.Fatal("invalid native access token")
+		}
+		id, _, err := jwt.NewParser().ParseUnverified(result["id_token"].(string), jwt.MapClaims{})
+		if err != nil || id.Header["typ"] == "at+jwt" {
+			t.Fatal("native ID token marked as access token")
+		}
+	}
+}

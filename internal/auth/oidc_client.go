@@ -83,6 +83,7 @@ func (s *Server) oidcTokenResponse(client string, grant oidcGrant, role, nextRef
 		if extra := strings.Join(c.Policy.ServiceScopes, " "); extra != "" {
 			scope += " " + extra
 		}
+		claims.telemetryProfile(scope, grant.DisplayName)
 		if role != "" && role != "user" {
 			claims.Role = &role
 		}
