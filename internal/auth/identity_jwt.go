@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,12 +49,13 @@ type identityJWTResult struct {
 }
 
 type marketJWTProfile struct {
-	Email   string `json:"email"`
+	Email   string `json:"email,omitempty"`
 	Name    string `json:"name"`
 	Picture string `json:"picture,omitempty"`
 }
 
 type identityClaims struct {
+	accessType bool
 	*marketJWTProfile
 	GrantID  string  `json:"grant_id,omitempty"`
 	ClientID string  `json:"client_id,omitempty"`
@@ -146,12 +148,22 @@ func (s *identityJWTSigner) configured() bool {
 	return s != nil && s.err == nil && s.privateKey != nil && s.issuer != "" && len(s.audiences) > 0
 }
 
-func (s *identityJWTSigner) issue(role, subject string, now time.Time) (identityJWTResult, error) {
+func (s *identityJWTSigner) issue(role, subject string, now time.Time, displayName ...string) (identityJWTResult, error) {
 	claims := identityClaims{}
 	if role != "" && role != "user" {
 		claims.Role = &role
 	}
+	if len(displayName) > 0 {
+		claims.telemetryProfile(s.sessionScope, displayName[0])
+	}
 	return s.issueWithPolicy(claims, subject, now, s.audiences, s.sessionScope, s.ttl)
+}
+
+func (c *identityClaims) telemetryProfile(scope, name string) {
+	if slices.Contains(strings.Fields(scope), "telemetry") {
+		c.accessType = true
+		c.marketJWTProfile = &marketJWTProfile{Name: name}
+	}
 }
 
 func (s *identityJWTSigner) issueWithPolicy(
@@ -191,6 +203,9 @@ func (s *identityJWTSigner) issueWithPolicy(
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	token.Header["kid"] = s.keyID
+	if claims.accessType {
+		token.Header["typ"] = "at+jwt"
+	}
 	signed, err := token.SignedString(s.privateKey)
 	if err != nil {
 		return identityJWTResult{}, err

@@ -11,6 +11,7 @@ Start with a copy of [brand.yaml](brand.yaml). Set `BRAND_CONFIG_FILE` to that f
 - `access.allowed_service_scopes` lists permitted service names. Adding one here alone grants no access. Each list must contain unique values. Keep OIDC scopes such as `profile` in the client’s `allowed_scopes`.
 - `access.native_service_scopes` is inherited by native registrations that omit `service_scopes`. **Existing client files with an explicit list keep it.** Remove that field to inherit the deployment policy. Use `service_scopes: []` to grant no additional services.
 - `access.session_service_scopes` controls the separate website session exchange at `POST /api/auth/desktop-sso/token`. Mobile clients receive `profile` plus this list. An empty list leaves only `profile`.
+- Grant the telemetry service scope to authorized native clients and login sessions. Include the approved receiver audience in `SSO_JWT_AUDIENCES`. This grant adds a display name and the `at+jwt` type to the access token. ID tokens remain separate.
 - `market_api_path` or `MARKET_API_PATH` sets the upstream API prefix. The default maps `/api/market/example` to `/api/example` on `market_server_url`.
 - `market_scope` and `market_audience` apply only to gateway JWTs for the Market upstream. Their overrides are `MARKET_JWT_SCOPE` and `MARKET_JWT_AUDIENCE`.
 - `release` controls publishing, catalog keys, statistics and supported manifest artifacts. See [installer releases](../README.md#installer-releases) for paths and overrides.

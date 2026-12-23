@@ -831,7 +831,7 @@ func (s *Server) desktopSsoToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "sso_subject_unavailable", "Unable to resolve the account's token subject.")
 		return
 	}
-	jwtToken, err := s.identitySigner.issue(user.Role, subject, s.now())
+	jwtToken, err := s.identitySigner.issue(user.Role, subject, s.now(), user.DisplayName)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "sso_jwt_not_configured", "Desktop SSO JWT signer is not configured.")
 		return

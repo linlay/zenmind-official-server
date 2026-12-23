@@ -31,11 +31,11 @@ login:
 
 access:
   native_callback_path: /api/auth/oidc/callback
-  allowed_service_scopes: [market, tunnel, kanban, im]
+  allowed_service_scopes: [market, tunnel, kanban, im, telemetry]
   # Omitted native service_scopes inherit this list. Explicit [] grants none.
-  native_service_scopes: [market, tunnel, kanban, im]
+  native_service_scopes: [market, tunnel, kanban, im, telemetry]
   # Separate website session exchange used by mobile clients.
-  session_service_scopes: [market, tunnel, kanban, im]
+  session_service_scopes: [market, tunnel, kanban, im, telemetry]
 
 release:
   db: /docker/zenmind-official-server/data/data.sqlite
